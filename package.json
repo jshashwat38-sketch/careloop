@@ -1,0 +1,12 @@
+{
+  "name": "careloop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "CareLoop — Medication and vitals bridge for aging parents in India",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
