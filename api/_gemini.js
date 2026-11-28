@@ -90,27 +90,60 @@ function extractCandidateText(data) {
 function getModelChain(primary) {
   const backups = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite')
     .split(',').map((m) => m.trim()).filter(Boolean);
-  return [primary, ...backups.filter((m) => m !== primary)];
+  const main = getGeminiConfig().model;
+  const chain = [primary, main, ...backups];
+  return chain.filter((m, i) => m && chain.indexOf(m) === i);
 }
 
-async function postGeminiWithFallback(primaryModel, apiKey, bodyObj, signal, tag) {
+async function postGeminiWithFallback(primaryModel, apiKey, bodyObj, signal, tag, perAttemptMs = 9000) {
   const chain = getModelChain(primaryModel);
   let last = null;
   for (const m of chain) {
+    if (signal && signal.aborted) break;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify(bodyObj)
-    });
-    if (res.ok || ![429, 503, 404].includes(res.status)) {
-      return { res, model: m };
+    // Each model gets its own short time limit, so a slow model leaves time for the next one.
+    const attempt = new AbortController();
+    const onOuterAbort = () => attempt.abort();
+    if (signal) signal.addEventListener('abort', onOuterAbort);
+    const timer = setTimeout(() => attempt.abort(), perAttemptMs);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        signal: attempt.signal,
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(bodyObj)
+      });
+      if (res.ok || ![429, 503, 404].includes(res.status)) {
+        // Read the body inside the time limit, so a slow stream cannot hang the function.
+        const text = await res.text();
+        return { res: makeResponse(res, text), model: m };
+      }
+      const text = await res.text().catch(() => '');
+      console.error(`[${tag}] ${m} returned ${res.status}, trying next model`);
+      last = { res: makeResponse(res, text), model: m };
+    } catch (err) {
+      if (signal && signal.aborted) throw err;
+      console.error(`[${tag}] ${m} timed out or failed (${err && err.name}), trying next model`);
+      last = { res: makeResponse({ ok: false, status: 504 }, JSON.stringify({ error: { message: `${m} timed out` } })), model: m };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onOuterAbort);
     }
-    console.error(`[${tag}] ${m} returned ${res.status}, trying next model`);
-    last = { res, model: m };
+  }
+  if (!last) {
+    last = { res: makeResponse({ ok: false, status: 504 }, JSON.stringify({ error: { message: 'timeout' } })), model: primaryModel };
   }
   return last;
+}
+
+// Small response object with the same methods the callers use.
+function makeResponse(res, text) {
+  return {
+    ok: res.ok,
+    status: res.status,
+    text: async () => text,
+    json: async () => JSON.parse(text)
+  };
 }
 
 async function scanPrescription(body) {
@@ -186,7 +219,7 @@ async function scanPrescription(body) {
 
   try {
     const scanController = new AbortController();
-    const scanTimer = setTimeout(() => scanController.abort(), 25000);
+    const scanTimer = setTimeout(() => scanController.abort(), 27000);
     let apiRes;
     try {
       const out = await postGeminiWithFallback(model, apiKey, {
@@ -204,7 +237,7 @@ async function scanPrescription(body) {
           responseMimeType: 'application/json',
           responseSchema
         }
-      }, scanController.signal, 'scan-prescription');
+      }, scanController.signal, 'scan-prescription', 12000);
       apiRes = out.res;
     } finally {
       clearTimeout(scanTimer);
@@ -244,7 +277,7 @@ async function scanPrescription(body) {
 async function find1mg(body) {
   const { apiKey, model: mainModel } = getGeminiConfig();
   // 1mg only needs a short text answer, so it can use a faster model (set GEMINI_FAST_MODEL on Vercel).
-  const model = (process.env.GEMINI_FAST_MODEL || '').trim() || mainModel;
+  const model = (process.env.GEMINI_FAST_MODEL || '').trim() || 'gemini-3.5-flash-lite';
   if (!apiKey) {
     return { status: 500, payload: { ok: false, error: 'AI key not configured on server' } };
   }
@@ -293,7 +326,7 @@ async function find1mg(body) {
   };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 27000);
   try {
     const callGemini = (withThinking) => {
       const generationConfig = {
