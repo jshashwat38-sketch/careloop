@@ -214,7 +214,9 @@ async function scanPrescription(body) {
 }
 
 async function find1mg(body) {
-  const { apiKey, model } = getGeminiConfig();
+  const { apiKey, model: mainModel } = getGeminiConfig();
+  // 1mg only needs a short text answer, so it can use a faster model (set GEMINI_FAST_MODEL on Vercel).
+  const model = (process.env.GEMINI_FAST_MODEL || '').trim() || mainModel;
   if (!apiKey) {
     return { status: 500, payload: { ok: false, error: 'AI key not configured on server' } };
   }
@@ -266,22 +268,32 @@ async function find1mg(body) {
   const timer = setTimeout(() => controller.abort(), 25000);
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const apiRes = await fetch(endpoint, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema
-        }
-      })
-    });
+    const callGemini = (withThinking) => {
+      const generationConfig = {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema
+      };
+      if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+      return fetch(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig
+        })
+      });
+    };
+    let apiRes = await callGemini(true);
+    if (apiRes.status === 400) {
+      // Some models reject thinkingConfig: retry once without it.
+      console.error('[find-1mg] 400 with thinkingConfig, retrying without it');
+      apiRes = await callGemini(false);
+    }
 
     if (!apiRes.ok) {
       const errBodyText = await apiRes.text().catch(() => '');
