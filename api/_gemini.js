@@ -85,6 +85,34 @@ function extractCandidateText(data) {
   return { ok: true, text };
 }
 
+// Try the main model first; if Google says it is busy (503), rate limited (429)
+// or the model is unknown (404), try the backup models in order.
+function getModelChain(primary) {
+  const backups = (process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.6-flash,gemini-3.5-flash-lite')
+    .split(',').map((m) => m.trim()).filter(Boolean);
+  return [primary, ...backups.filter((m) => m !== primary)];
+}
+
+async function postGeminiWithFallback(primaryModel, apiKey, bodyObj, signal, tag) {
+  const chain = getModelChain(primaryModel);
+  let last = null;
+  for (const m of chain) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(bodyObj)
+    });
+    if (res.ok || ![429, 503, 404].includes(res.status)) {
+      return { res, model: m };
+    }
+    console.error(`[${tag}] ${m} returned ${res.status}, trying next model`);
+    last = { res, model: m };
+  }
+  return last;
+}
+
 async function scanPrescription(body) {
   const { apiKey, model } = getGeminiConfig();
   if (!apiKey) {
@@ -157,14 +185,11 @@ async function scanPrescription(body) {
   };
 
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const apiRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
+    const scanController = new AbortController();
+    const scanTimer = setTimeout(() => scanController.abort(), 25000);
+    let apiRes;
+    try {
+      const out = await postGeminiWithFallback(model, apiKey, {
         contents: [
           {
             role: 'user',
@@ -179,8 +204,11 @@ async function scanPrescription(body) {
           responseMimeType: 'application/json',
           responseSchema
         }
-      })
-    });
+      }, scanController.signal, 'scan-prescription');
+      apiRes = out.res;
+    } finally {
+      clearTimeout(scanTimer);
+    }
 
     if (!apiRes.ok) {
       const errBodyText = await apiRes.text().catch(() => '');
@@ -267,7 +295,6 @@ async function find1mg(body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const callGemini = (withThinking) => {
       const generationConfig = {
         temperature: 0.1,
@@ -275,18 +302,10 @@ async function find1mg(body) {
         responseSchema
       };
       if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
-      return fetch(endpoint, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig
-        })
-      });
+      return postGeminiWithFallback(model, apiKey, {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig
+      }, controller.signal, 'find-1mg').then((out) => out.res);
     };
     let apiRes = await callGemini(true);
     if (apiRes.status === 400) {
