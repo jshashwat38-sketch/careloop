@@ -2571,7 +2571,8 @@
             loading: false,
             url: med.onemgUrl,
             productName: med.onemgProductName,
-            fallback: med.onemgUrl.includes('/search/all')
+            query: med.onemgQuery || null,
+            fallback: med.onemgMode === 'ai_query' ? false : med.onemgUrl.includes('/search/all')
           };
           renderOverlay();
           return;
@@ -2595,6 +2596,8 @@
           if (!resp.fallback) {
             med.onemgUrl = resp.url;
             med.onemgProductName = resp.product_name || null;
+            med.onemgQuery = resp.query || null;
+            med.onemgMode = resp.mode || null;
             med.onemgCheckedAt = Date.now();
             saveState(state);
           }
@@ -2605,6 +2608,7 @@
             loading: false,
             url: resp.url,
             productName: resp.product_name,
+            query: resp.query || null,
             fallback: !!resp.fallback,
             reason: resp.reason || null,
             detail: resp.detail || null
@@ -4328,9 +4332,10 @@
                     <div style="font-size:17px;font-weight:500;margin-top:2px;">${escapeHtml(med ? `${med.name} ${med.dose}` : '')}</div>
                   </div>
                   <div style="padding:14px 0;">
-                    <div style="font-size:12px;color:var(--ink-secondary);text-transform:uppercase;letter-spacing:0.06em;">${modalState.fallback ? 'Search fallback' : 'AI found'}</div>
-                    <div style="font-size:17px;font-weight:500;margin-top:2px;color:var(--accent);">${escapeHtml(modalState.productName || 'Search results on 1mg')}</div>
-                    <p style="font-size:13px;color:var(--ink-secondary);margin:8px 0 0;">Check the name and strength match before ordering.</p>
+                    <div style="font-size:12px;color:var(--ink-secondary);text-transform:uppercase;letter-spacing:0.06em;">${modalState.fallback ? 'Search fallback' : (modalState.query ? 'AI search' : 'AI found')}</div>
+                    <div style="font-size:17px;font-weight:500;margin-top:2px;color:var(--accent);">${escapeHtml(modalState.query || modalState.productName || 'Search results on 1mg')}</div>
+                    ${modalState.query && modalState.productName && modalState.productName !== modalState.query ? `<div style="font-size:14px;color:var(--ink-secondary);margin-top:4px;">Likely product: ${escapeHtml(modalState.productName)}</div>` : ''}
+                    <p style="font-size:13px;color:var(--ink-secondary);margin:8px 0 0;">Check the name and strength match the prescription before ordering.</p>
                     ${modalState.detail ? `<p class="section-muted-note" style="margin:8px 0 0;word-break:break-word;">Debug detail: ${escapeHtml(modalState.detail)}</p>` : ''}
                   </div>
                   <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">

@@ -228,28 +228,58 @@ async function find1mg(body) {
   }
 
   const fallbackQuery = `${name} ${dose}`.trim();
-  const makeFallbackUrl = (q) => 'https://www.1mg.com/search/all?name=' + encodeURIComponent(q || fallbackQuery);
+  const makeUrl = (q) => 'https://www.1mg.com/search/all?name=' + encodeURIComponent(q || fallbackQuery);
+  const fallback = (reason, detail) => ({
+    status: 200,
+    payload: {
+      ok: true,
+      url: makeUrl(fallbackQuery),
+      product_name: null,
+      query: fallbackQuery,
+      fallback: true,
+      reason,
+      detail
+    }
+  });
+
+  // No google_search tool: the AI only builds the best 1mg search query.
   const prompt = [
-    'Find the exact matching product page on www.1mg.com for the Indian medicine:',
-    `Brand/Name: ${name}`,
+    'You are an Indian pharmacy assistant. Given a medicine name, generic name and strength from a prescription,',
+    "return the best search query to find this exact product on 1mg.com (brand name + strength + form, e.g. 'Glycomet 500 SR Tablet').",
+    'If only the generic name is known, use generic name + strength + form. Do not invent brands.',
+    `Name: ${name}`,
     genericName ? `Generic/Salt: ${genericName}` : '',
-    dose ? `Strength/Dose: ${dose}` : '',
-    'Match the same brand, same strength, and same form (tablet/capsule/syrup).',
-    'Reply ONLY with valid JSON (no markdown, no explanation): {"url": "...", "product_name": "...", "query": "..."}'
+    dose ? `Strength/Dose: ${dose}` : ''
   ].filter(Boolean).join('\n');
 
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      query: { type: 'STRING' },
+      product_name_guess: { type: 'STRING', nullable: true },
+      form: { type: 'STRING', enum: ['tablet', 'capsule', 'syrup', 'injection', 'other'], nullable: true }
+    },
+    required: ['query']
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const apiRes = await fetch(endpoint, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        tools: [{ google_search: {} }],
-        generationConfig: { temperature: 0.1 }
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema
+        }
       })
     });
 
@@ -259,82 +289,44 @@ async function find1mg(body) {
       try { errJson = JSON.parse(errBodyText); } catch (e) {}
       const detail = extractGeminiErrorDetail(errJson, errBodyText);
       console.error(`[find-1mg] Gemini HTTP ${apiRes.status}: ${detail}`);
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          url: makeFallbackUrl(fallbackQuery),
-          product_name: null,
-          query: fallbackQuery,
-          fallback: true,
-          reason: 'ai_error',
-          detail
-        }
-      };
+      return fallback('ai_error', detail);
     }
 
     const data = await apiRes.json();
     const extracted = extractCandidateText(data);
     if (!extracted.ok) {
       console.error(`[find-1mg] Empty/blocked response: ${extracted.detail}`);
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          url: makeFallbackUrl(fallbackQuery),
-          product_name: null,
-          query: fallbackQuery,
-          fallback: true,
-          reason: 'ai_error',
-          detail: extracted.detail
-        }
-      };
+      return fallback('ai_error', extracted.detail);
     }
 
     const parsed = extractRobustJson(extracted.text) || {};
-    const rawUrl = typeof parsed.url === 'string' ? parsed.url.trim() : '';
-    const query = (typeof parsed.query === 'string' && parsed.query.trim()) ? parsed.query.trim() : fallbackQuery;
-
-    const isValid1mg = rawUrl.startsWith('https://www.1mg.com/drugs/') || rawUrl.startsWith('https://www.1mg.com/otc/');
-    if (isValid1mg) {
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          url: rawUrl,
-          product_name: typeof parsed.product_name === 'string' ? parsed.product_name.trim() : null,
-          query,
-          fallback: false
-        }
-      };
+    const query = (typeof parsed.query === 'string' && parsed.query.trim()) ? parsed.query.trim() : '';
+    if (!query) {
+      return fallback('no_query', 'AI returned no search query');
     }
+    const guess = (typeof parsed.product_name_guess === 'string' && parsed.product_name_guess.trim())
+      ? parsed.product_name_guess.trim()
+      : null;
 
     return {
       status: 200,
       payload: {
         ok: true,
-        url: makeFallbackUrl(query),
-        product_name: null,
+        url: makeUrl(query),
+        product_name: guess,
         query,
-        fallback: true,
-        reason: 'no_valid_url'
+        form: typeof parsed.form === 'string' ? parsed.form : null,
+        fallback: false,
+        mode: 'ai_query'
       }
     };
   } catch (err) {
-    const detail = String((err && err.message) || 'Network/parse error').slice(0, 200);
+    const aborted = err && err.name === 'AbortError';
+    const detail = aborted ? 'timeout' : String((err && err.message) || 'Network/parse error').slice(0, 200);
     console.error(`[find-1mg] Exception: ${detail}`);
-    return {
-      status: 200,
-      payload: {
-        ok: true,
-        url: makeFallbackUrl(fallbackQuery),
-        product_name: null,
-        query: fallbackQuery,
-        fallback: true,
-        reason: 'ai_error',
-        detail
-      }
-    };
+    return fallback('ai_error', detail);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
