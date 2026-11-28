@@ -4,7 +4,7 @@
   "private": true,
   "description": "CareLoop — Medication and vitals bridge for aging parents in India",
   "scripts": {
-    "start": "node server.js"
+    "start": "node local-server.js"
   },
   "engines": {
     "node": ">=18"

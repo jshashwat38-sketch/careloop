@@ -78,9 +78,7 @@ function readJsonBody(req) {
         const raw = Buffer.concat(chunks).toString('utf8');
         resolve(raw ? JSON.parse(raw) : {});
       } catch (e) {
-        const err = new Error('Invalid JSON body');
-        err.statusCode = 400;
-        reject(err);
+        reject(Object.assign(new Error('Invalid JSON body'), { statusCode: 400 }));
       }
     });
     req.on('error', () => {
