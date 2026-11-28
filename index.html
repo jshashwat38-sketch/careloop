@@ -1812,29 +1812,89 @@
         } catch (e) {}
       }
 
-      function startAlarmAudio() {
-        if (!activeAlarm || activeAlarm.audioStarted) return;
+      // Alarm tune (alarm.mp3 in the project root). Loops until the dose is resolved.
+      const ALARM_SOUND_URL = '/alarm.mp3';
+      let alarmAudioEl = null;
+      let alarmAudioUnlocked = false;
+      function getAlarmAudio() {
+        if (!alarmAudioEl) {
+          alarmAudioEl = new Audio(ALARM_SOUND_URL);
+          alarmAudioEl.loop = true;
+          alarmAudioEl.preload = 'auto';
+          alarmAudioEl.volume = 1;
+        }
+        return alarmAudioEl;
+      }
+      // Browsers block sound until the user has tapped the page once.
+      // On the first tap anywhere, play the tune muted for a moment so later alarms can ring by themselves.
+      function unlockAlarmAudio() {
+        if (alarmAudioUnlocked) return;
+        alarmAudioUnlocked = true;
+        try {
+          const a = getAlarmAudio();
+          if (activeAlarm && activeAlarm.audioStarted) return;
+          a.muted = true;
+          const p = a.play();
+          if (p && p.then) {
+            p.then(() => {
+              if (!(activeAlarm && activeAlarm.audioStarted)) { a.pause(); a.currentTime = 0; }
+              a.muted = false;
+            }).catch(() => { a.muted = false; alarmAudioUnlocked = false; });
+          }
+        } catch (e) { alarmAudioUnlocked = false; }
+      }
+
+      function startChimeFallback() {
+        if (!activeAlarm || activeAlarm.audioCtx) return;
         try {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
           if (!AudioCtx) return;
           const ctx = new AudioCtx();
           if (ctx.state === 'suspended') ctx.resume().catch(() => {});
           activeAlarm.audioCtx = ctx;
-          activeAlarm.audioStarted = true;
+          activeAlarm.usingChime = true;
           playChimeOnce(ctx);
-          activeAlarm.chimeTimer = setInterval(() => {
-            if (activeAlarm && !cameraState.active && activeAlarm.audioCtx) {
-              playChimeOnce(activeAlarm.audioCtx);
-              if (navigator.vibrate) try { navigator.vibrate([220, 140, 220]); } catch (e) {}
-            }
-          }, 3600);
         } catch (e) {}
       }
 
+      function startAlarmAudio() {
+        if (!activeAlarm || activeAlarm.audioStarted) return;
+        if (activeAlarm.chimeTimer) { clearInterval(activeAlarm.chimeTimer); activeAlarm.chimeTimer = null; }
+        activeAlarm.audioStarted = true;
+        const a = getAlarmAudio();
+        try {
+          a.muted = false;
+          a.loop = true;
+          a.currentTime = 0;
+          const p = a.play();
+          if (p && p.catch) {
+            p.catch((err) => {
+              if (!activeAlarm) return;
+              if (err && err.name === 'NotAllowedError') {
+                // Browser still blocks sound: wait for a tap on the alarm ("Tap anywhere to begin").
+                activeAlarm.audioStarted = false;
+                renderOverlay();
+              } else {
+                startChimeFallback(); // file missing or cannot play
+              }
+            });
+          }
+        } catch (e) { startChimeFallback(); }
+        activeAlarm.chimeTimer = setInterval(() => {
+          if (!activeAlarm) return;
+          if (cameraState.active) { if (!a.paused) a.pause(); return; } // keep the video recording quiet
+          if (activeAlarm.usingChime && activeAlarm.audioCtx) playChimeOnce(activeAlarm.audioCtx);
+          else if (activeAlarm.audioStarted && a.paused) a.play().catch(() => {});
+          if (navigator.vibrate) try { navigator.vibrate([220, 140, 220]); } catch (e) {}
+        }, 3600);
+      }
+
       function stopAlarmAudio() {
+        if (alarmAudioEl) { try { alarmAudioEl.pause(); alarmAudioEl.currentTime = 0; } catch (e) {} }
         if (!activeAlarm) return;
         if (activeAlarm.chimeTimer) { clearInterval(activeAlarm.chimeTimer); activeAlarm.chimeTimer = null; }
         if (activeAlarm.audioCtx) { try { activeAlarm.audioCtx.close(); } catch (e) {} activeAlarm.audioCtx = null; }
+        activeAlarm.usingChime = false;
         activeAlarm.audioStarted = false;
       }
 
@@ -1907,6 +1967,7 @@
         try { history.pushState({ careloopAlarm: true }, ''); } catch (e) {}
         acquireWakeLock();
         if (navigator.vibrate) try { navigator.vibrate([260, 140, 260]); } catch (e) {}
+        startAlarmAudio(); // ring at once (works after the first tap on the page)
         renderOverlay();
       }
 
@@ -4512,6 +4573,7 @@
       }
 
       document.addEventListener('pointerdown', (e) => {
+        unlockAlarmAudio();
         recordParentHeartbeat(false);
         if (activeAlarm && !cameraState.active && e.target.closest('#alarm-overlay')) {
           if (!isFullscreenActive()) requestAlarmFullscreen();
