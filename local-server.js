@@ -7,7 +7,7 @@ const { URL } = require('url');
 
 const HOST = '127.0.0.1';
 const PORT = 3000;
-const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_BODY_BYTES = 4.5 * 1024 * 1024;
 const ROOT_DIR = __dirname;
 
 function loadDotEnv(filePath) {
@@ -30,12 +30,13 @@ function loadDotEnv(filePath) {
 }
 
 loadDotEnv(path.join(ROOT_DIR, '.env'));
+loadDotEnv(path.join(ROOT_DIR, '.env.local'));
 
 if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_key_here') {
-  console.warn('[CareLoop] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return { ok:false, error:"AI key not set" }.');
+  console.warn('[CareLoop] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return 500 { ok:false, error:"AI key not configured on server" }.');
 }
 
-const { scanPrescription, find1mg } = require('./api/_gemini');
+const { getHealth, scanPrescription, find1mg } = require('./api/_gemini');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -64,7 +65,7 @@ function readJsonBody(req) {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
         aborted = true;
-        const err = new Error('Payload too large');
+        const err = new Error('Request too large (max 4.5 MB). Please use a smaller image.');
         err.statusCode = 413;
         reject(err);
         req.destroy();
@@ -110,6 +111,9 @@ const server = http.createServer(async (req, res) => {
     const parsedUrl = new URL(req.url || '/', `http://${HOST}:${PORT}`);
     const pathname = parsedUrl.pathname;
 
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, getHealth());
+    }
     if (req.method === 'POST' && (pathname === '/api/scan-prescription' || pathname === '/api/find-1mg')) {
       let body;
       try { body = await readJsonBody(req); } catch (err) { return sendJson(res, err.statusCode || 400, { ok: false, error: err.message }); }

@@ -1,5 +1,7 @@
 'use strict';
 
+const MAX_VERCEL_BODY_BYTES = 4.5 * 1024 * 1024; // 4.5 MB
+
 function extractRobustJson(text) {
   if (!text || typeof text !== 'string') return null;
   let cleaned = text.trim();
@@ -16,15 +18,77 @@ function extractRobustJson(text) {
 }
 
 function getGeminiConfig() {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const rawKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = rawKey === 'your_key_here' ? '' : rawKey;
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
   return { apiKey, model };
+}
+
+function getHealth() {
+  const { apiKey, model } = getGeminiConfig();
+  return {
+    ok: true,
+    hasKey: Boolean(apiKey),
+    model
+  };
+}
+
+function parseRequestBody(req) {
+  const raw = req ? req.body : undefined;
+  if (raw === undefined || raw === null) {
+    return { ok: true, body: {} };
+  }
+  if (typeof raw === 'string') {
+    if (Buffer.byteLength(raw, 'utf8') > MAX_VERCEL_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'Request too large (max 4.5 MB). Please use a smaller image.' };
+    }
+    try {
+      return { ok: true, body: raw.trim() ? JSON.parse(raw) : {} };
+    } catch (e) {
+      return { ok: false, status: 400, error: 'Invalid JSON body' };
+    }
+  }
+  if (typeof raw === 'object') {
+    try {
+      const size = Buffer.byteLength(JSON.stringify(raw), 'utf8');
+      if (size > MAX_VERCEL_BODY_BYTES) {
+        return { ok: false, status: 413, error: 'Request too large (max 4.5 MB). Please use a smaller image.' };
+      }
+    } catch (e) {}
+    return { ok: true, body: raw };
+  }
+  return { ok: false, status: 400, error: 'Unsupported request body' };
+}
+
+function extractGeminiErrorDetail(errJson, fallbackText) {
+  const msg = (errJson && errJson.error && errJson.error.message) || fallbackText || 'Unknown error';
+  return String(msg).replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+function extractCandidateText(data) {
+  if (!data || typeof data !== 'object') {
+    return { ok: false, detail: 'Empty response from AI service' };
+  }
+  if (data.promptFeedback && data.promptFeedback.blockReason) {
+    return { ok: false, detail: `Blocked by safety filter (${data.promptFeedback.blockReason})`.slice(0, 200) };
+  }
+  const cand = Array.isArray(data.candidates) ? data.candidates[0] : null;
+  if (!cand) {
+    return { ok: false, detail: 'No candidates returned by AI service' };
+  }
+  const parts = cand.content && Array.isArray(cand.content.parts) ? cand.content.parts : [];
+  const text = parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('').trim();
+  if (!text) {
+    const reason = cand.finishReason || 'EMPTY';
+    return { ok: false, detail: `Empty AI response (finishReason: ${reason})`.slice(0, 200) };
+  }
+  return { ok: true, text };
 }
 
 async function scanPrescription(body) {
   const { apiKey, model } = getGeminiConfig();
-  if (!apiKey || apiKey === 'your_key_here') {
-    return { status: 200, payload: { ok: false, error: 'AI key not set' } };
+  if (!apiKey) {
+    return { status: 500, payload: { ok: false, error: 'AI key not configured on server' } };
   }
 
   const imageBase64 = typeof body?.image_base64 === 'string'
@@ -36,6 +100,9 @@ async function scanPrescription(body) {
 
   if (!imageBase64) {
     return { status: 400, payload: { ok: false, error: 'Missing prescription image' } };
+  }
+  if (Buffer.byteLength(imageBase64, 'utf8') > MAX_VERCEL_BODY_BYTES) {
+    return { status: 413, payload: { ok: false, error: 'Image too large (max 4.5 MB). Please try a smaller photo.' } };
   }
 
   const prompt = [
@@ -116,22 +183,40 @@ async function scanPrescription(body) {
     });
 
     if (!apiRes.ok) {
-      return { status: 200, payload: { ok: false, error: 'Unable to read prescription right now. Please try again.' } };
+      const errBodyText = await apiRes.text().catch(() => '');
+      let errJson = null;
+      try { errJson = JSON.parse(errBodyText); } catch (e) {}
+      const detail = extractGeminiErrorDetail(errJson, errBodyText);
+      console.error(`[scan-prescription] Gemini HTTP ${apiRes.status}: ${detail}`);
+      return {
+        status: 200,
+        payload: { ok: false, error: 'AI service error', detail }
+      };
     }
 
     const data = await apiRes.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-    const parsed = JSON.parse(rawText);
+    const extracted = extractCandidateText(data);
+    if (!extracted.ok) {
+      console.error(`[scan-prescription] Empty/blocked response: ${extracted.detail}`);
+      return {
+        status: 200,
+        payload: { ok: false, error: 'AI service error', detail: extracted.detail }
+      };
+    }
+
+    const parsed = JSON.parse(extracted.text);
     return { status: 200, payload: { ok: true, result: parsed } };
   } catch (err) {
-    return { status: 200, payload: { ok: false, error: 'Could not interpret prescription image. Please try a clearer photo.' } };
+    const detail = String((err && err.message) || 'Parse failure').slice(0, 200);
+    console.error(`[scan-prescription] Exception: ${detail}`);
+    return { status: 200, payload: { ok: false, error: 'AI service error', detail } };
   }
 }
 
 async function find1mg(body) {
   const { apiKey, model } = getGeminiConfig();
-  if (!apiKey || apiKey === 'your_key_here') {
-    return { status: 200, payload: { ok: false, error: 'AI key not set' } };
+  if (!apiKey) {
+    return { status: 500, payload: { ok: false, error: 'AI key not configured on server' } };
   }
 
   const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -143,6 +228,7 @@ async function find1mg(body) {
   }
 
   const fallbackQuery = `${name} ${dose}`.trim();
+  const makeFallbackUrl = (q) => 'https://www.1mg.com/search/all?name=' + encodeURIComponent(q || fallbackQuery);
   const prompt = [
     'Find the exact matching product page on www.1mg.com for the Indian medicine:',
     `Brand/Name: ${name}`,
@@ -168,21 +254,44 @@ async function find1mg(body) {
     });
 
     if (!apiRes.ok) {
+      const errBodyText = await apiRes.text().catch(() => '');
+      let errJson = null;
+      try { errJson = JSON.parse(errBodyText); } catch (e) {}
+      const detail = extractGeminiErrorDetail(errJson, errBodyText);
+      console.error(`[find-1mg] Gemini HTTP ${apiRes.status}: ${detail}`);
       return {
         status: 200,
         payload: {
           ok: true,
-          url: 'https://www.1mg.com/search/all?name=' + encodeURIComponent(fallbackQuery),
+          url: makeFallbackUrl(fallbackQuery),
           product_name: null,
           query: fallbackQuery,
-          fallback: true
+          fallback: true,
+          reason: 'ai_error',
+          detail
         }
       };
     }
 
     const data = await apiRes.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-    const parsed = extractRobustJson(rawText) || {};
+    const extracted = extractCandidateText(data);
+    if (!extracted.ok) {
+      console.error(`[find-1mg] Empty/blocked response: ${extracted.detail}`);
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          url: makeFallbackUrl(fallbackQuery),
+          product_name: null,
+          query: fallbackQuery,
+          fallback: true,
+          reason: 'ai_error',
+          detail: extracted.detail
+        }
+      };
+    }
+
+    const parsed = extractRobustJson(extracted.text) || {};
     const rawUrl = typeof parsed.url === 'string' ? parsed.url.trim() : '';
     const query = (typeof parsed.query === 'string' && parsed.query.trim()) ? parsed.query.trim() : fallbackQuery;
 
@@ -204,24 +313,34 @@ async function find1mg(body) {
       status: 200,
       payload: {
         ok: true,
-        url: 'https://www.1mg.com/search/all?name=' + encodeURIComponent(query),
+        url: makeFallbackUrl(query),
         product_name: null,
         query,
-        fallback: true
+        fallback: true,
+        reason: 'no_valid_url'
       }
     };
   } catch (err) {
+    const detail = String((err && err.message) || 'Network/parse error').slice(0, 200);
+    console.error(`[find-1mg] Exception: ${detail}`);
     return {
       status: 200,
       payload: {
         ok: true,
-        url: 'https://www.1mg.com/search/all?name=' + encodeURIComponent(fallbackQuery),
+        url: makeFallbackUrl(fallbackQuery),
         product_name: null,
-        query,
-        fallback: true
+        query: fallbackQuery,
+        fallback: true,
+        reason: 'ai_error',
+        detail
       }
     };
   }
 }
 
-module.exports = { scanPrescription, find1mg };
+module.exports = {
+  getHealth,
+  parseRequestBody,
+  scanPrescription,
+  find1mg
+};

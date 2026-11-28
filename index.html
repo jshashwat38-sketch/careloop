@@ -2435,7 +2435,7 @@
               const canvas = document.createElement('canvas');
               canvas.width = w; canvas.height = h;
               canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-              const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
               resolve(dataUrl);
             };
             img.onerror = () => reject(new Error('Could not load image'));
@@ -2455,13 +2455,17 @@
             body: JSON.stringify(payload)
           });
         } catch (err) {
-          throw new Error('Start CareLoop with: node server.js');
+          throw new Error('Could not reach the server. Please check your connection or restart the local server.');
         }
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('application/json')) {
-          throw new Error('Start CareLoop with: node server.js');
+          throw new Error('Start CareLoop locally with: node local-server.js');
         }
-        return await res.json();
+        const json = await res.json();
+        if (res.status === 413) {
+          return { ok: false, error: json.error || 'Image too large (max 4.5 MB). Please try a smaller photo.' };
+        }
+        return json;
       }
 
       async function handleRxFileSelected(file) {
@@ -2469,16 +2473,24 @@
         const parentId = modalState.parentId;
         modalState.step = 'reading';
         modalState.error = null;
+        modalState.detail = null;
         renderOverlay();
 
         try {
           const dataUrl = await compressPrescriptionImage(file);
+          const base64 = dataUrl.split(',')[1] || '';
+          if (base64.length > 4.2 * 1024 * 1024) {
+            modalState.step = 'upload';
+            modalState.error = 'Photo is too large to upload (max 4.5 MB). Please try a smaller photo.';
+            renderOverlay();
+            return;
+          }
+
           const rxId = uuid();
           const imageKey = 'rx_img_' + rxId;
           await idbPut(imageKey, dataUrl);
           const imageUrl = await uploadMediaToSupabase(imageKey, dataUrl);
 
-          const base64 = dataUrl.split(',')[1] || '';
           const resp = await callLocalApi('/api/scan-prescription', {
             image_base64: base64,
             mime_type: 'image/jpeg'
@@ -2487,6 +2499,7 @@
           if (!resp.ok || !resp.result) {
             modalState.step = 'upload';
             modalState.error = resp.error || 'Could not read prescription. Please try another photo.';
+            modalState.detail = resp.detail || null;
             renderOverlay();
             return;
           }
@@ -2576,13 +2589,15 @@
           if (!resp.ok) {
             modalState = null;
             renderOverlay();
-            showToast(resp.error || 'Could not search 1mg right now.');
+            showToast(resp.error + (resp.detail ? ` (${resp.detail})` : '') || 'Could not search 1mg right now.');
             return;
           }
-          med.onemgUrl = resp.url;
-          med.onemgProductName = resp.product_name || null;
-          med.onemgCheckedAt = Date.now();
-          saveState(state);
+          if (!resp.fallback) {
+            med.onemgUrl = resp.url;
+            med.onemgProductName = resp.product_name || null;
+            med.onemgCheckedAt = Date.now();
+            saveState(state);
+          }
 
           modalState = {
             type: 'onemg',
@@ -2590,13 +2605,15 @@
             loading: false,
             url: resp.url,
             productName: resp.product_name,
-            fallback: !!resp.fallback
+            fallback: !!resp.fallback,
+            reason: resp.reason || null,
+            detail: resp.detail || null
           };
           renderOverlay();
         } catch (err) {
           modalState = null;
           renderOverlay();
-          showToast(err.message || 'Start CareLoop with: node server.js');
+          showToast(err.message || 'Could not reach the server.');
         }
       }
 
@@ -2878,6 +2895,7 @@
             <div class="onboarding-actions">
               <button class="btn-primary-lg" data-action="onboard-parent">I'm the parent</button>
               <button class="btn-secondary-lg" data-action="onboard-family">I'm family</button>
+              <button class="text-link-muted" style="margin-top:8px;" data-action="try-demo">Try the demo (Papa &amp; Mummy)</button>
             </div>
           </main>
         `;
@@ -3551,8 +3569,8 @@
 
           <section class="section-block">
             <div class="section-header-row">
-              <h2 class="section-label">Family sync (Supabase)</h2>
-              <span id="supa-sync-status" class="chip chip-accent">${cloudSyncStatus === 'synced' ? 'Synced · ' + escapeHtml(getFamilyCode()) : (cloudSyncStatus === 'offline' ? 'Offline · local mode' : 'Syncing…')}</span>
+              <h2 class="section-label">Family sync</h2>
+              <span id="supa-sync-status" class="chip chip-accent">${cloudSyncStatus === 'synced' ? 'Synced · ' + escapeHtml(getFamilyCode()) : (cloudSyncStatus === 'offline' ? 'Offline · saved on device' : 'Syncing…')}</span>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
               <input class="input tnum" id="set-family-code" style="max-width:200px;text-transform:uppercase;" value="${escapeHtml(getFamilyCode())}" placeholder="Family code" />
@@ -3584,7 +3602,6 @@
                 </li>
               `).join('')}
             </ul>
-            <p class="section-muted-note" style="margin-top:10px;">In this offline version, alerts show on this device. Alerts to another phone need a backend.</p>
           </section>
 
           <section class="section-block">
@@ -4199,7 +4216,12 @@
                     <label class="field-label" for="rx-parent-select">Which parent is this prescription for?</label>
                     <select class="input" id="rx-parent-select">${state.parents.map((p) => `<option value="${escapeHtml(p.id)}" ${modalState.parentId === p.id ? 'selected' : ''}>${escapeHtml(parentDisplayName(p))} (${escapeHtml(p.name)})</option>`).join('')}</select>
                   </div>
-                  ${modalState.error ? `<p style="color:var(--danger);font-size:14px;margin:0 0 16px;">${escapeHtml(modalState.error)}</p>` : ''}
+                  ${modalState.error ? `
+                    <div style="margin:0 0 16px;">
+                      <p style="color:var(--danger);font-size:14px;margin:0;">${escapeHtml(modalState.error)}</p>
+                      ${modalState.detail ? `<p class="section-muted-note" style="margin:6px 0 0;word-break:break-word;">${escapeHtml(modalState.detail)}</p>` : ''}
+                    </div>
+                  ` : ''}
                   <label class="btn-primary-lg" style="cursor:pointer;">
                     ${iconSvg('scan', 20)}
                     <span>${modalState.error ? 'Try another photo' : 'Take photo or choose from gallery'}</span>
@@ -4309,6 +4331,7 @@
                     <div style="font-size:12px;color:var(--ink-secondary);text-transform:uppercase;letter-spacing:0.06em;">${modalState.fallback ? 'Search fallback' : 'AI found'}</div>
                     <div style="font-size:17px;font-weight:500;margin-top:2px;color:var(--accent);">${escapeHtml(modalState.productName || 'Search results on 1mg')}</div>
                     <p style="font-size:13px;color:var(--ink-secondary);margin:8px 0 0;">Check the name and strength match before ordering.</p>
+                    ${modalState.detail ? `<p class="section-muted-note" style="margin:8px 0 0;word-break:break-word;">Debug detail: ${escapeHtml(modalState.detail)}</p>` : ''}
                   </div>
                   <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">
                     <button class="btn-primary-lg" data-action="open-external-url" data-url="${escapeHtml(modalState.url)}">${iconSvg('external', 18)}<span>Open 1mg</span></button>
@@ -4609,6 +4632,18 @@
             saveState(state);
             renderApp();
             break;
+
+          case 'try-demo': {
+            state = generateSeedData();
+            state.onboarded = true;
+            setActiveRole('family');
+            familyTab = 'today';
+            selectedFamilyParentId = 'all';
+            saveState(state);
+            renderApp();
+            showToast('Demo loaded for Papa & Mummy. Visit Settings for Demo mode (30s alarm).');
+            break;
+          }
 
           case 'choose-device-parent': {
             const pid = target.getAttribute('data-parent-id') || null;
