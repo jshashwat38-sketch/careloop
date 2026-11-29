@@ -296,6 +296,26 @@
     .camera-ui { position: relative; z-index: 2; height: 100%; display: flex; flex-direction: column; justify-content: space-between; padding: calc(16px + var(--safe-top)) 20px calc(28px + var(--safe-bottom)); background: linear-gradient(180deg, rgba(11,18,32,0.55) 0%, rgba(11,18,32,0) 24%, rgba(11,18,32,0) 68%, rgba(11,18,32,0.75) 100%); }
     .camera-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .camera-icon-btn { height: 44px; padding: 0 16px; border-radius: var(--radius-pill); background: rgba(11, 18, 32, 0.55); backdrop-filter: blur(8px); color: #FFFFFF; font-size: 15px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; }
+    /* Camera top bar: always fit on one row, also on narrow phones */
+    .camera-topbar { flex-wrap: nowrap; min-width: 0; }
+    .camera-topbar > * { min-width: 0; }
+    .camera-topbar-right { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+    .camera-topbar .camera-icon-btn, .camera-topbar .emergency-btn { white-space: nowrap; flex-shrink: 0; }
+    @media (max-width: 480px) {
+      .camera-ui { padding-left: 12px; padding-right: 12px; }
+      .camera-topbar { gap: 8px; }
+      .camera-topbar .camera-icon-btn { height: 40px; padding: 0 12px; font-size: 14px; gap: 6px; }
+      .camera-topbar .emergency-btn { height: 40px; padding: 0 12px; font-size: 14px; gap: 5px; }
+      /* Switch camera becomes a round icon button */
+      .camera-topbar .camera-switch-btn { width: 40px; padding: 0; justify-content: center; }
+      .camera-topbar .camera-switch-btn span { display: none; }
+      /* Recording timer moves below the top bar so the row never overflows */
+      .camera-topbar #rec-timer-pill { position: absolute; top: calc(64px + var(--safe-top)); left: 50%; transform: translateX(-50%); }
+    }
+    @media (max-width: 340px) {
+      .camera-topbar .camera-icon-btn[data-action="camera-cancel"] { width: 40px; padding: 0; justify-content: center; }
+      .camera-topbar .camera-icon-btn[data-action="camera-cancel"] span { display: none; }
+    }
     .camera-guide-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 0 24px; }
     .camera-guide-frame { width: min(76vw, 300px); height: min(76vw, 300px); border-radius: 32px; border: 2px solid rgba(255, 255, 255, 0.72); box-shadow: 0 0 0 9999px rgba(11, 18, 32, 0.25); pointer-events: none; }
     .camera-guide-text { font-size: 18px; font-weight: 500; text-align: center; color: #FFFFFF; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); max-width: 280px; margin: 0; }
@@ -4064,13 +4084,13 @@
               <video id="live-camera-video" class="camera-video" playsinline muted autoplay></video>
               <div class="camera-ui">
                 <div class="camera-topbar">
-                  <button class="camera-icon-btn" data-action="camera-cancel">${iconSvg('x', 18)}<span>${t('cancel')}</span></button>
-                  <div style="display:flex;gap:8px;align-items:center;">
+                  <button class="camera-icon-btn" data-action="camera-cancel" aria-label="${t('cancel')}">${iconSvg('x', 18)}<span>${t('cancel')}</span></button>
+                  <div class="camera-topbar-right">
                     <span id="rec-timer-pill" class="rec-pill tnum ${cameraState.recording ? '' : 'hidden'}">
                       <span class="rec-dot"></span>
                       <span id="rec-timer-text">0:0${cameraState.recElapsedSec} / 0:0${MAX_VIDEO_SECONDS}</span>
                     </span>
-                    <button class="camera-icon-btn" data-action="camera-switch">${iconSvg('refresh', 18)}<span>${t('switchCamera')}</span></button>
+                    <button class="camera-icon-btn camera-switch-btn" data-action="camera-switch" aria-label="${t('switchCamera')}">${iconSvg('refresh', 18)}<span>${t('switchCamera')}</span></button>
                     <a href="tel:112" class="emergency-btn emergency-btn-dark">${iconSvg('phone', 16)}<span>${t('emergency')}</span></a>
                   </div>
                 </div>
