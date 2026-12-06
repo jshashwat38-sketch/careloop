@@ -745,17 +745,16 @@
       'use strict';
 
       /* =========================================================
-         1. CONSTANTS, DATE HELPERS & INDEXEDDB MEDIA STORE
+         1. CONSTANTS, DATE HELPERS & OFFLINE VIDEO QUEUE (INDEXEDDB)
       ========================================================= */
-      const STORAGE_KEY = 'careloop_data';
       const LANG_STORAGE_KEY = 'careloop_lang';
-      const DATA_VERSION = 3;
-      const IDB_NAME = 'careloop_media';
-      const IDB_STORE = 'media';
+      const VIDEO_QUEUE_DB = 'careloop_video_queue';
+      const VIDEO_QUEUE_STORE = 'pending_uploads';
       const MAX_VIDEO_SECONDS = 6;
       const SUPABASE_URL = 'https://kvwrwbdfuiltikxfkzqi.supabase.co';
       const SUPABASE_KEY = 'sb_publishable_rH6E5nk9MPn2e2oXJRySKQ_RvWjDj8o';
-      const SUPABASE_BUCKET = 'careloop-media';
+      const DOSE_VIDEOS_BUCKET = 'dose-videos';
+      const RX_BUCKET = 'prescriptions';
       const sb = (window.supabase && typeof window.supabase.createClient === 'function')
         ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
             auth: {
@@ -777,13 +776,19 @@
         QID: ['08:00', '12:00', '16:00', '20:00']
       };
 
-      const mediaCache = {}; // key -> dataUrl
+      const signedUrlCache = {}; // "bucket:path" -> { url, expiresAt }
+      const localQueuePreviewCache = {}; // logId -> { videoDataUrl, posterDataUrl }
+      const pendingSignedUrlFetches = new Set();
 
       function uuid() {
         if (window.crypto && typeof window.crypto.randomUUID === 'function') {
           return window.crypto.randomUUID();
         }
-        return 'id-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          const v = c === 'x' ? r : ((r & 0x3) | 0x8);
+          return v.toString(16);
+        });
       }
 
       function todayLocal(dateObj) {
@@ -867,18 +872,18 @@
         toastTimer = setTimeout(() => el.classList.remove('show'), 3800);
       }
 
-      // IndexedDB Helpers
+      // IndexedDB Offline Upload Queue (for pending dose videos & thumbnails only)
       let idbPromise = null;
-      function openMediaDB() {
+      function openVideoQueueDB() {
         if (typeof indexedDB === 'undefined') return Promise.resolve(null);
         if (idbPromise) return idbPromise;
         idbPromise = new Promise((resolve) => {
           try {
-            const req = indexedDB.open(IDB_NAME, 1);
+            const req = indexedDB.open(VIDEO_QUEUE_DB, 1);
             req.onupgradeneeded = (e) => {
               const db = e.target.result;
-              if (!db.objectStoreNames.contains(IDB_STORE)) {
-                db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+              if (!db.objectStoreNames.contains(VIDEO_QUEUE_STORE)) {
+                db.createObjectStore(VIDEO_QUEUE_STORE, { keyPath: 'logId' });
               }
             };
             req.onsuccess = (e) => resolve(e.target.result);
@@ -890,33 +895,43 @@
         return idbPromise;
       }
 
-      async function idbPut(key, data) {
-        if (!key || !data) return;
-        mediaCache[key] = data;
-        const db = await openMediaDB();
-        if (!db) return;
+      async function idbQueuePut(entry) {
+        if (!entry || !entry.logId) return false;
+        localQueuePreviewCache[entry.logId] = {
+          videoDataUrl: entry.videoDataUrl || null,
+          posterDataUrl: entry.posterDataUrl || null
+        };
+        const db = await openVideoQueueDB();
+        if (!db) return false;
         return new Promise((resolve) => {
           try {
-            const tx = db.transaction(IDB_STORE, 'readwrite');
-            tx.objectStore(IDB_STORE).put({ key, data, updatedAt: Date.now() });
+            const tx = db.transaction(VIDEO_QUEUE_STORE, 'readwrite');
+            tx.objectStore(VIDEO_QUEUE_STORE).put(entry);
             tx.oncomplete = () => resolve(true);
             tx.onerror = () => resolve(false);
           } catch (e) { resolve(false); }
         });
       }
 
-      async function idbGet(key) {
-        if (!key) return null;
-        if (mediaCache[key]) return mediaCache[key];
-        const db = await openMediaDB();
+      async function idbQueueGet(logId) {
+        if (!logId) return null;
+        if (localQueuePreviewCache[logId]) {
+          return { logId, ...localQueuePreviewCache[logId] };
+        }
+        const db = await openVideoQueueDB();
         if (!db) return null;
         return new Promise((resolve) => {
           try {
-            const tx = db.transaction(IDB_STORE, 'readonly');
-            const req = tx.objectStore(IDB_STORE).get(key);
+            const tx = db.transaction(VIDEO_QUEUE_STORE, 'readonly');
+            const req = tx.objectStore(VIDEO_QUEUE_STORE).get(logId);
             req.onsuccess = () => {
-              const val = req.result ? req.result.data : null;
-              if (val) mediaCache[key] = val;
+              const val = req.result || null;
+              if (val) {
+                localQueuePreviewCache[logId] = {
+                  videoDataUrl: val.videoDataUrl || null,
+                  posterDataUrl: val.posterDataUrl || null
+                };
+              }
               resolve(val);
             };
             req.onerror = () => resolve(null);
@@ -924,53 +939,51 @@
         });
       }
 
-      async function idbDeleteMany(keys) {
-        const list = (keys || []).filter(Boolean);
-        list.forEach((k) => delete mediaCache[k]);
-        const db = await openMediaDB();
-        if (!db || !list.length) return;
+      async function idbQueueGetAll(householdId) {
+        const db = await openVideoQueueDB();
+        if (!db) return [];
         return new Promise((resolve) => {
           try {
-            const tx = db.transaction(IDB_STORE, 'readwrite');
-            const store = tx.objectStore(IDB_STORE);
-            list.forEach((k) => store.delete(k));
+            const tx = db.transaction(VIDEO_QUEUE_STORE, 'readonly');
+            const req = tx.objectStore(VIDEO_QUEUE_STORE).getAll();
+            req.onsuccess = () => {
+              const all = Array.isArray(req.result) ? req.result : [];
+              resolve(householdId ? all.filter((x) => x.householdId === householdId) : all);
+            };
+            req.onerror = () => resolve([]);
+          } catch (e) { resolve([]); }
+        });
+      }
+
+      async function idbQueueDelete(logId) {
+        if (!logId) return;
+        delete localQueuePreviewCache[logId];
+        const db = await openVideoQueueDB();
+        if (!db) return;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(VIDEO_QUEUE_STORE, 'readwrite');
+            tx.objectStore(VIDEO_QUEUE_STORE).delete(logId);
             tx.oncomplete = () => resolve(true);
             tx.onerror = () => resolve(false);
           } catch (e) { resolve(false); }
         });
       }
 
-      async function preloadVisibleMedia() {
-        const keys = [];
-        (state.doseLogs || []).forEach((l) => {
-          if (l.posterKey && !mediaCache[l.posterKey]) keys.push(l.posterKey);
-          if (l.videoKey && !mediaCache[l.videoKey]) keys.push(l.videoKey);
-        });
-        (state.prescriptions || []).forEach((rx) => {
-          if (rx.imageKey && !mediaCache[rx.imageKey]) keys.push(rx.imageKey);
-        });
-        if (!keys.length) return;
-        let loaded = false;
-        for (let i = 0; i < keys.length; i++) {
-          const val = await idbGet(keys[i]);
-          if (val) loaded = true;
-        }
-        if (loaded) {
-          renderApp();
-          if (modalState) renderOverlay();
+      async function idbQueueDeleteByParent(parentId) {
+        const all = await idbQueueGetAll();
+        for (const item of all) {
+          if (item.parentId === parentId) await idbQueueDelete(item.logId);
         }
       }
 
       /* =========================================================
-         2. EMPTY STATE & DATA MIGRATION
+         2. EMPTY STATE, LANGUAGE STORAGE & MESSAGE SANITIZER
       ========================================================= */
       function createEmptyState() {
         return {
-          dataVersion: DATA_VERSION,
-          familyCode: randomFamilyCode(),
-          onboarded: false,
           role: 'parent',
-          language: 'en',
+          language: getSavedLanguage(),
           deviceParentId: null,
           deviceSelectionMade: false,
           parents: [],
@@ -986,30 +999,6 @@
         };
       }
 
-      async function migrateInlineMediaToIdb(logs) {
-        let changed = false;
-        for (let i = 0; i < logs.length; i++) {
-          const l = logs[i];
-          if (l.video) {
-            const vk = 'dose_video_' + l.id;
-            await idbPut(vk, l.video);
-            l.videoKey = vk;
-            delete l.video;
-            changed = true;
-          }
-          const posterData = l.videoPoster || l.photo;
-          if (posterData) {
-            const pk = 'dose_poster_' + l.id;
-            await idbPut(pk, posterData);
-            l.posterKey = pk;
-            delete l.videoPoster;
-            delete l.photo;
-            changed = true;
-          }
-        }
-        if (changed) saveState(state, true);
-      }
-
       function sanitizeEscalationMessage(msg) {
         const text = String(msg || '');
         if (!text) return '';
@@ -1023,125 +1012,6 @@
           .replace(/^Missed\b/i, 'Dose missed');
       }
 
-      function migrateV1ToV2(oldData) {
-        const clone = JSON.parse(JSON.stringify(oldData));
-        const p = clone.parent || null;
-        const parents = Array.isArray(clone.parents) && clone.parents.length
-          ? clone.parents
-          : (p && p.name ? [{
-              id: uuid(),
-              nickname: p.name.split(' ')[0],
-              name: p.name,
-              age: p.age || 65,
-              conditions: Array.isArray(p.conditions) ? p.conditions : [],
-              language: clone.language || 'en',
-              color: '#1F4D45',
-              doctorName: '',
-              doctorPhone: '',
-              phone: '',
-              lastActiveAt: Date.now(),
-              inactivityHours: 12,
-              inactivityAlertedForActiveAt: null
-            }] : []);
-
-        const fallbackPid = parents[0] ? parents[0].id : null;
-        const meds = (clone.medicines || []).map((m) => ({
-          genericName: null,
-          source: 'manual',
-          endDate: null,
-          ...m,
-          parentId: m.parentId || fallbackPid
-        }));
-        const logs = (clone.doseLogs || []).map((l) => ({
-          ...l,
-          parentId: l.parentId || fallbackPid
-        }));
-        const vitals = (clone.vitals || []).map((v) => ({
-          ...v,
-          parentId: v.parentId || fallbackPid
-        }));
-        const escalations = (clone.escalations || []).map((e) => ({
-          ...e,
-          parentId: e.parentId || fallbackPid
-        }));
-
-        const migrated = {
-          dataVersion: 2,
-          onboarded: !!clone.onboarded,
-          role: clone.role || 'parent',
-          language: clone.language || (parents[0] && parents[0].language) || 'en',
-          deviceParentId: clone.deviceParentId !== undefined ? clone.deviceParentId : fallbackPid,
-          deviceSelectionMade: clone.deviceSelectionMade !== undefined ? clone.deviceSelectionMade : !!fallbackPid,
-          parents,
-          contacts: Array.isArray(clone.contacts) ? clone.contacts : [],
-          medicines: meds,
-          doseLogs: logs,
-          vitals,
-          escalations,
-          prescriptions: Array.isArray(clone.prescriptions) ? clone.prescriptions : [],
-          settings: {
-            ...(clone.settings || {}),
-            freqTimes: (clone.settings && clone.settings.freqTimes) || JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
-          }
-        };
-        delete migrated.parent;
-        return migrated;
-      }
-
-      function migrateToV3(oldData) {
-        let base = oldData && typeof oldData === 'object' ? oldData : createEmptyState();
-        if (!base.dataVersion || base.dataVersion < 2) {
-          base = migrateV1ToV2(base);
-        }
-        const clone = JSON.parse(JSON.stringify(base));
-        const seededParentIds = new Set();
-        (clone.parents || []).forEach((p) => {
-          if ((p.id === 'parent-papa' && p.name === 'Ramesh Sharma') ||
-              (p.id === 'parent-mummy' && p.name === 'Sunita Sharma')) {
-            seededParentIds.add(p.id);
-          }
-        });
-        const parents = (clone.parents || []).filter((p) => !seededParentIds.has(p.id));
-        const seededContactIds = new Set(['c-rahul', 'c-priya']);
-        const contacts = (clone.contacts || []).filter((c) => {
-          if (seededContactIds.has(c.id) && (c.phone === '+91 90000 00001' || c.phone === '+91 90000 00002')) return false;
-          return true;
-        });
-        const meds = (clone.medicines || []).filter((m) => !seededParentIds.has(m.parentId));
-        const logs = (clone.doseLogs || []).filter((l) => !seededParentIds.has(l.parentId));
-        const vitals = (clone.vitals || []).filter((v) => !seededParentIds.has(v.parentId));
-        const escalations = (clone.escalations || [])
-          .filter((e) => !seededParentIds.has(e.parentId))
-          .map((e) => ({ ...e, message: sanitizeEscalationMessage(e.message) }));
-        const prescriptions = (clone.prescriptions || []).filter((rx) => !seededParentIds.has(rx.parentId));
-
-        const settings = { ...(clone.settings || {}) };
-        delete settings.demoMode;
-        delete settings.demoTargetAt;
-        delete settings.demoMedicineId;
-        if (!settings.freqTimes) settings.freqTimes = JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES));
-
-        return {
-          ...clone,
-          dataVersion: DATA_VERSION,
-          familyCode: (!clone.familyCode || clone.familyCode === 'SHARMA') ? randomFamilyCode() : clone.familyCode,
-          onboarded: parents.length ? !!clone.onboarded : false,
-          deviceParentId: parents.some((p) => p.id === clone.deviceParentId) ? clone.deviceParentId : null,
-          deviceSelectionMade: parents.length > 1 ? !!clone.deviceSelectionMade : false,
-          parents,
-          contacts,
-          medicines: meds,
-          doseLogs: logs,
-          vitals,
-          escalations,
-          prescriptions,
-          settings
-        };
-      }
-
-      let pendingMigrationMessage = null;
-      let pendingInlineMediaMigration = false;
-
       function getSavedLanguage() {
         try {
           const l = localStorage.getItem(LANG_STORAGE_KEY);
@@ -1150,88 +1020,20 @@
         return 'en';
       }
 
-      function getStateStorageKey(householdId) {
-        const hid = householdId || (typeof authState !== 'undefined' && authState.household && authState.household.id);
-        return hid ? `careloop_hh_${hid}` : STORAGE_KEY;
-      }
-
-      function loadState(householdId) {
-        try {
-          const key = getStateStorageKey(householdId);
-          const raw = localStorage.getItem(key);
-          if (!raw) {
-            const empty = createEmptyState();
-            empty.language = getSavedLanguage();
-            return empty;
-          }
-          const parsed = JSON.parse(raw);
-          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.medicines) || !Array.isArray(parsed.doseLogs)) {
-            throw new Error('Invalid state structure');
-          }
-          if (parsed.dataVersion !== DATA_VERSION) {
-            try {
-              const migrated = migrateToV3(parsed);
-              localStorage.setItem(key, JSON.stringify(migrated));
-              if (migrated.doseLogs.some((l) => l.video || l.videoPoster || l.photo)) {
-                pendingInlineMediaMigration = true;
-              }
-              return migrated;
-            } catch (migErr) {
-              pendingMigrationMessage = 'Could not migrate older data; keeping existing records.';
-              return parsed;
-            }
-          }
-          if (parsed.doseLogs.some((l) => l.video || l.videoPoster || l.photo)) {
-            pendingInlineMediaMigration = true;
-          }
-          return parsed;
-        } catch (err) {
-          const empty = createEmptyState();
-          empty.language = getSavedLanguage();
-          return empty;
-        }
-      }
-
-      function saveState(nextState, skipBroadcast, skipCloud) {
-        if (!skipCloud) nextState.updatedAt = Date.now();
-        try {
-          if (nextState.language) {
-            try { localStorage.setItem(LANG_STORAGE_KEY, nextState.language); } catch (e) {}
-          }
-          const hid = typeof authState !== 'undefined' && authState.household && authState.household.id;
-          if (!hid) return true;
-          localStorage.setItem(getStateStorageKey(hid), JSON.stringify(nextState));
-          if (!skipBroadcast && syncChannel) {
-            try { syncChannel.postMessage({ type: 'STATE_UPDATED', householdId: hid, sentAt: Date.now() }); } catch (e) {}
-          }
-          if (!skipCloud && typeof scheduleSupabasePush === 'function') {
-            scheduleSupabasePush();
-          }
-          return true;
-        } catch (err) {
-          if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
-            showToast('Browser storage is full. Please free space or export older data.');
-          } else {
-            showToast('Unable to save changes locally.');
-          }
-          return false;
-        }
+      function saveLanguagePreference(lang) {
+        const clean = lang === 'hi' ? 'hi' : 'en';
+        try { localStorage.setItem(LANG_STORAGE_KEY, clean); } catch (e) {}
+        return clean;
       }
 
       /* =========================================================
-         2B. SUPABASE BACKEND SYNC & MEDIA STORAGE
+         2B. SUPABASE DATA, PRIVATE STORAGE, SIGNED URLS & REALTIME
       ========================================================= */
       let cloudSyncStatus = 'connecting'; // 'connecting' | 'synced' | 'offline'
-      let lastSeenRemoteUpdatedAt = null;
-      let supaPushTimer = null;
+      let realtimeChannel = null;
+      let realtimeHouseholdId = null;
       let supaPollTimer = null;
-
-      function getFamilyCode() {
-        if (typeof authState !== 'undefined' && authState.household && authState.household.id) {
-          return authState.household.id;
-        }
-        return '';
-      }
+      let queueFlushPromise = null;
 
       function formatPairingCode(code) {
         const clean = String(code || '').replace(/\D/g, '');
@@ -1249,162 +1051,601 @@
         }
       }
 
-      function randomFamilyCode() {
-        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        let out = '';
-        for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
-        return out;
-      }
-
       function updateSyncBadgeDOM() {
         const el = document.getElementById('supa-sync-status');
         if (!el) return;
-        if (cloudSyncStatus === 'synced') el.textContent = 'Synced';
-        else if (cloudSyncStatus === 'offline') el.textContent = 'Offline · saved on device';
+        if (cloudSyncStatus === 'synced') el.textContent = 'Live';
+        else if (cloudSyncStatus === 'offline') el.textContent = 'Offline';
         else el.textContent = 'Syncing…';
       }
 
-      async function uploadMediaToSupabase(key, dataUrl) {
-        if (!dataUrl || typeof fetch === 'undefined') return null;
-        try {
-          const code = getFamilyCode();
-          if (!code) return null;
-          const resp = await fetch(dataUrl);
-          const blob = await resp.blob();
-          const objectPath = `${encodeURIComponent(code)}/${encodeURIComponent(key)}`;
-          const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${objectPath}`, {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_KEY,
-              'Content-Type': blob.type || 'application/octet-stream',
-              'x-upsert': 'true'
-            },
-            body: blob
-          });
-          if (!upRes.ok) return null;
-          return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${objectPath}`;
-        } catch (e) {
-          return null;
-        }
-      }
-
-      async function pushToSupabaseNow() {
-        if (typeof fetch === 'undefined' || doctorLinkView) return;
-        const code = getFamilyCode();
-        if (!code) return;
-        state.familyCode = code;
-        try {
-          const res = await fetch(`${SUPABASE_URL}/rest/v1/careloop_households?on_conflict=family_code`, {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_KEY,
-              'Content-Type': 'application/json',
-              Prefer: 'resolution=merge-duplicates,return=representation'
-            },
-            body: JSON.stringify({
-              family_code: code,
-              data: state,
-              updated_at: new Date().toISOString()
-            })
-          });
-          if (res.ok) {
-            const rows = await res.json();
-            if (rows && rows[0] && rows[0].updated_at) lastSeenRemoteUpdatedAt = rows[0].updated_at;
-            cloudSyncStatus = 'synced';
-          } else {
-            cloudSyncStatus = 'offline';
-          }
-        } catch (e) {
+      function handleSupabaseError(contextMsg, error, opts) {
+        if (!error) return false;
+        const raw = (error && error.message) || 'Please try again.';
+        console.warn('[CareLoop Supabase]', contextMsg, error);
+        if (/fetch|network|timeout|offline/i.test(raw)) {
           cloudSyncStatus = 'offline';
+          updateSyncBadgeDOM();
         }
-        updateSyncBadgeDOM();
+        if (!(opts && opts.silent)) {
+          showToast(contextMsg ? `${contextMsg} (${raw})` : raw);
+        }
+        return true;
       }
 
-      function scheduleSupabasePush() {
-        clearTimeout(supaPushTimer);
-        supaPushTimer = setTimeout(() => { pushToSupabaseNow(); }, 350);
+      function toEpochMs(iso) {
+        if (!iso) return null;
+        if (typeof iso === 'number') return iso;
+        const ms = new Date(iso).getTime();
+        return Number.isNaN(ms) ? null : ms;
       }
 
-      async function pullFromSupabase(isInitial) {
-        if (typeof fetch === 'undefined' || doctorLinkView) return;
-        const code = getFamilyCode();
-        if (!code) return;
+      function toIsoOrNull(ms) {
+        if (!ms) return null;
+        return new Date(ms).toISOString();
+      }
+
+      function mapParentFromDb(r) {
+        return {
+          id: r.id,
+          nickname: r.nickname || '',
+          name: r.name || '',
+          age: r.age,
+          conditions: Array.isArray(r.conditions) ? r.conditions : [],
+          language: r.language || 'en',
+          color: r.color || '#1F4D45',
+          doctorName: r.doctor_name || '',
+          doctorPhone: r.doctor_phone || '',
+          phone: r.phone || '',
+          lastActiveAt: toEpochMs(r.last_active_at) || Date.now(),
+          inactivityHours: r.inactivity_hours || 12,
+          inactivityAlertedForActiveAt: toEpochMs(r.inactivity_alerted_for_active_at)
+        };
+      }
+
+      function mapContactFromDb(r) {
+        return {
+          id: r.id,
+          name: r.name || '',
+          relation: r.relation || 'Family',
+          phone: r.phone || '',
+          primary: !!r.is_primary
+        };
+      }
+
+      function mapMedicineFromDb(r) {
+        return {
+          id: r.id,
+          parentId: r.parent_id,
+          name: r.name || '',
+          genericName: r.generic_name || null,
+          dose: r.dose || '1 tablet',
+          times: Array.isArray(r.times) ? r.times : [],
+          food: r.food || 'after',
+          color: r.color || '#F3F2EE',
+          shape: r.shape || 'round',
+          photoRequired: r.photo_required !== false,
+          stock: typeof r.stock === 'number' ? r.stock : 30,
+          source: r.source || 'manual',
+          endDate: r.end_date || null,
+          notes: r.notes || '',
+          onemgUrl: r.onemg_url || null,
+          onemgProductName: r.onemg_product_name || null,
+          onemgQuery: r.onemg_query || null,
+          onemgMode: r.onemg_mode || null,
+          onemgCheckedAt: toEpochMs(r.onemg_checked_at)
+        };
+      }
+
+      function mapDoseLogFromDb(r) {
+        return {
+          id: r.id,
+          parentId: r.parent_id,
+          medicineId: r.medicine_id,
+          medicineName: r.medicine_name || null,
+          date: r.dose_date,
+          scheduledTime: r.scheduled_time,
+          status: r.status,
+          reason: r.reason || '',
+          snoozeCount: r.snooze_count || 0,
+          snoozedUntil: toEpochMs(r.snoozed_until),
+          videoPath: r.video_path || null,
+          thumbPath: r.thumb_path || null,
+          photoHash: r.thumb_hash || null,
+          reuseFlag: !!r.reuse_flag,
+          capturedAt: toEpochMs(r.captured_at),
+          captureSource: r.capture_source || null,
+          videoDuration: r.duration || null
+        };
+      }
+
+      function doseLogToDbRow(log, householdId) {
+        const med = (state.medicines || []).find((m) => m.id === log.medicineId);
+        return {
+          id: log.id,
+          household_id: householdId,
+          parent_id: log.parentId,
+          medicine_id: log.medicineId || null,
+          medicine_name: log.medicineName || (med && med.name) || null,
+          dose_date: log.date,
+          scheduled_time: log.scheduledTime,
+          status: log.status,
+          reason: log.reason || '',
+          snooze_count: log.snoozeCount || 0,
+          snoozed_until: toIsoOrNull(log.snoozedUntil),
+          video_path: log.videoPath || null,
+          thumb_path: log.thumbPath || null,
+          thumb_hash: log.photoHash || null,
+          reuse_flag: !!log.reuseFlag,
+          captured_at: toIsoOrNull(log.capturedAt),
+          capture_source: log.captureSource || null,
+          duration: log.videoDuration || null
+        };
+      }
+
+      function mapVitalFromDb(r) {
+        return {
+          id: r.id,
+          parentId: r.parent_id,
+          type: r.type,
+          systolic: r.systolic,
+          diastolic: r.diastolic,
+          value: r.value,
+          context: r.context || null,
+          time: toEpochMs(r.recorded_at) || Date.now()
+        };
+      }
+
+      function mapEscalationFromDb(r) {
+        return {
+          id: r.id,
+          parentId: r.parent_id,
+          message: sanitizeEscalationMessage(r.message),
+          type: r.type || 'info',
+          time: toEpochMs(r.occurred_at) || Date.now()
+        };
+      }
+
+      function mapPrescriptionFromDb(r) {
+        return {
+          id: r.id,
+          parentId: r.parent_id,
+          imagePath: r.image_path || null,
+          doctorName: r.doctor_name || '',
+          rxDate: r.rx_date || null,
+          aiResult: r.ai_result || null,
+          createdAt: toEpochMs(r.created_at) || Date.now()
+        };
+      }
+
+      function dataUrlToBlob(dataUrl) {
+        const parts = String(dataUrl || '').split(',');
+        const header = parts[0] || '';
+        const b64 = parts[1] || '';
+        const mimeMatch = header.match(/data:([^;]+);/i);
+        const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+        const binStr = atob(b64);
+        const len = binStr.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+      }
+
+      function getCachedSignedUrl(bucket, objectPath) {
+        if (!bucket || !objectPath) return null;
+        const entry = signedUrlCache[`${bucket}:${objectPath}`];
+        if (entry && entry.expiresAt > Date.now() + 60000) return entry.url;
+        return null;
+      }
+
+      async function ensureSignedUrl(bucket, objectPath, showErrToast) {
+        if (!sb || !bucket || !objectPath) return null;
+        const cached = getCachedSignedUrl(bucket, objectPath);
+        if (cached) return cached;
+        const cacheKey = `${bucket}:${objectPath}`;
+        if (pendingSignedUrlFetches.has(cacheKey)) return null;
+        pendingSignedUrlFetches.add(cacheKey);
         try {
-          if (!isInitial && lastSeenRemoteUpdatedAt) {
-            const headRes = await fetch(`${SUPABASE_URL}/rest/v1/careloop_households?family_code=eq.${encodeURIComponent(code)}&select=updated_at`, {
-              headers: { apikey: SUPABASE_KEY }
-            });
-            if (!headRes.ok) { cloudSyncStatus = 'offline'; updateSyncBadgeDOM(); return; }
-            const headRows = await headRes.json();
-            if (headRows && headRows[0] && headRows[0].updated_at === lastSeenRemoteUpdatedAt) {
-              cloudSyncStatus = 'synced';
-              updateSyncBadgeDOM();
-              return;
-            }
+          const { data, error } = await sb.storage.from(bucket).createSignedUrl(objectPath, 3600);
+          if (error) {
+            if (showErrToast) handleSupabaseError('Could not load media', error);
+            return null;
           }
+          if (data && data.signedUrl) {
+            signedUrlCache[cacheKey] = { url: data.signedUrl, expiresAt: Date.now() + 3500 * 1000 };
+            return data.signedUrl;
+          }
+          return null;
+        } finally {
+          pendingSignedUrlFetches.delete(cacheKey);
+        }
+      }
 
-          const res = await fetch(`${SUPABASE_URL}/rest/v1/careloop_households?family_code=eq.${encodeURIComponent(code)}&select=data,updated_at`, {
-            headers: { apikey: SUPABASE_KEY }
+      async function ensureSignedUrls(bucket, paths, showErrToast) {
+        if (!sb || !bucket || !Array.isArray(paths) || !paths.length) return {};
+        const needed = [];
+        const seen = new Set();
+        for (const p of paths) {
+          if (!p || seen.has(p)) continue;
+          seen.add(p);
+          const ck = `${bucket}:${p}`;
+          if (!getCachedSignedUrl(bucket, p) && !pendingSignedUrlFetches.has(ck)) {
+            needed.push(p);
+            pendingSignedUrlFetches.add(ck);
+          }
+        }
+        if (!needed.length) return {};
+        try {
+          const { data, error } = await sb.storage.from(bucket).createSignedUrls(needed, 3600);
+          if (error) {
+            if (showErrToast) handleSupabaseError('Could not prepare video links', error);
+            return {};
+          }
+          const resolved = {};
+          const now = Date.now();
+          (data || []).forEach((item) => {
+            if (item && item.path && item.signedUrl) {
+              signedUrlCache[`${bucket}:${item.path}`] = { url: item.signedUrl, expiresAt: now + 3500 * 1000 };
+              resolved[item.path] = item.signedUrl;
+            }
           });
-          if (!res.ok) { cloudSyncStatus = 'offline'; updateSyncBadgeDOM(); return; }
-          const rows = await res.json();
-          cloudSyncStatus = 'synced';
+          if (Object.keys(resolved).length && authState.view === 'app') {
+            renderApp();
+            if (modalState && modalState.type === 'photo-viewer') renderOverlay();
+          }
+          return resolved;
+        } finally {
+          for (const p of needed) pendingSignedUrlFetches.delete(`${bucket}:${p}`);
+        }
+      }
 
-          if (!rows || !rows.length) {
-            state.familyCode = code;
-            await pushToSupabaseNow();
-            return;
+      function prefetchVisibleSignedUrls() {
+        if (!sb || authState.view !== 'app') return;
+        const today = todayLocal();
+        const paths = [];
+        (state.doseLogs || []).forEach((l) => {
+          if (l.date === today || (modalState && modalState.type === 'photo-viewer' && modalState.logId === l.id)) {
+            if (l.thumbPath) paths.push(l.thumbPath);
+            if (l.videoPath) paths.push(l.videoPath);
+          }
+        });
+        if (paths.length) ensureSignedUrls(DOSE_VIDEOS_BUCKET, paths, false);
+      }
+
+      async function uploadToPrivateBucket(bucket, objectPath, dataUrl, opts) {
+        if (!sb || !bucket || !objectPath || !dataUrl) return { path: null, error: null };
+        try {
+          const blob = dataUrlToBlob(dataUrl);
+          const { error } = await sb.storage.from(bucket).upload(objectPath, blob, {
+            contentType: blob.type || 'application/octet-stream',
+            upsert: true
+          });
+          if (error) {
+            if (!(opts && opts.silent)) handleSupabaseError('Media upload failed', error);
+            return { path: null, error };
+          }
+          return { path: objectPath, error: null };
+        } catch (err) {
+          if (!(opts && opts.silent)) handleSupabaseError('Media upload failed', err);
+          return { path: null, error: err };
+        }
+      }
+
+      async function upsertDoseLogToSupabase(logObj, opts) {
+        const hid = authState.household && authState.household.id;
+        if (!sb || !hid || !logObj) return { ok: false };
+        const row = doseLogToDbRow(logObj, hid);
+
+        const existsRemote = state.doseLogs.some((l) => l.id === logObj.id && l._synced);
+        if (existsRemote) {
+          const { error } = await sb.from('dose_logs').update(row).eq('id', logObj.id);
+          if (!error) { logObj._synced = true; return { ok: true }; }
+          handleSupabaseError('Could not update dose log', error, opts);
+          return { ok: false, error };
+        }
+
+        const { data: insData, error: insErr } = await sb.from('dose_logs').insert(row).select('*').single();
+        if (!insErr && insData) {
+          const mapped = mapDoseLogFromDb(insData);
+          mapped._synced = true;
+          const idx = state.doseLogs.findIndex((l) => l.id === logObj.id || (l.medicineId === mapped.medicineId && l.date === mapped.date && l.scheduledTime === mapped.scheduledTime));
+          if (idx >= 0) state.doseLogs[idx] = mapped;
+          return { ok: true, row: mapped };
+        }
+
+        // Unique slot already exists in DB (e.g. from another action/retry): fetch id & update
+        if (insErr && (insErr.code === '23505' || /duplicate/i.test(insErr.message || '')) && logObj.medicineId) {
+          const { data: exRow, error: qErr } = await sb
+            .from('dose_logs')
+            .select('id')
+            .eq('household_id', hid)
+            .eq('parent_id', logObj.parentId)
+            .eq('medicine_id', logObj.medicineId)
+            .eq('dose_date', logObj.date)
+            .eq('scheduled_time', logObj.scheduledTime)
+            .maybeSingle();
+          if (!qErr && exRow && exRow.id) {
+            const updatePayload = { ...row, id: exRow.id };
+            const { error: upErr } = await sb.from('dose_logs').update(updatePayload).eq('id', exRow.id);
+            if (!upErr) {
+              logObj.id = exRow.id;
+              logObj._synced = true;
+              return { ok: true };
+            }
+            handleSupabaseError('Could not save dose log', upErr, opts);
+            return { ok: false, error: upErr };
+          }
+        }
+
+        handleSupabaseError('Could not save dose log', insErr, opts);
+        return { ok: false, error: insErr };
+      }
+
+      async function flushVideoUploadQueue() {
+        if (!sb || !authState.household || !authState.household.id) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (queueFlushPromise) return queueFlushPromise;
+
+        queueFlushPromise = (async () => {
+          const hid = authState.household.id;
+          const pending = await idbQueueGetAll(hid);
+          for (const item of pending) {
+            let uploadedThumb = item.uploadedThumbPath || null;
+            let uploadedVideo = item.uploadedVideoPath || null;
+
+            if (!uploadedThumb && item.thumbPath && item.posterDataUrl) {
+              const tRes = await uploadToPrivateBucket(DOSE_VIDEOS_BUCKET, item.thumbPath, item.posterDataUrl, { silent: true });
+              if (!tRes.path) continue;
+              uploadedThumb = tRes.path;
+              item.uploadedThumbPath = uploadedThumb;
+              await idbQueuePut(item);
+            }
+
+            if (!uploadedVideo && item.videoPath && item.videoDataUrl) {
+              const vRes = await uploadToPrivateBucket(DOSE_VIDEOS_BUCKET, item.videoPath, item.videoDataUrl, { silent: true });
+              if (!vRes.path) continue;
+              uploadedVideo = vRes.path;
+              item.uploadedVideoPath = uploadedVideo;
+              await idbQueuePut(item);
+            }
+
+            const existingLog = (state.doseLogs || []).find((l) => l.id === item.logId) || {
+              id: item.logId,
+              parentId: item.parentId,
+              medicineId: item.medicineId,
+              medicineName: item.medicineName,
+              date: item.doseDate,
+              scheduledTime: item.scheduledTime,
+              status: 'taken_video',
+              reason: '',
+              snoozeCount: 0,
+              snoozedUntil: null,
+              photoHash: item.thumbHash || null,
+              reuseFlag: !!item.reuseFlag,
+              capturedAt: item.capturedAt,
+              captureSource: 'live_video',
+              videoDuration: item.duration || null
+            };
+            existingLog.videoPath = uploadedVideo;
+            existingLog.thumbPath = uploadedThumb;
+            const res = await upsertDoseLogToSupabase(existingLog, { silent: true });
+            if (res.ok) {
+              await idbQueueDelete(item.logId);
+              if (uploadedThumb) ensureSignedUrl(DOSE_VIDEOS_BUCKET, uploadedThumb, false);
+              if (uploadedVideo) ensureSignedUrl(DOSE_VIDEOS_BUCKET, uploadedVideo, false);
+            }
+          }
+        })().finally(() => {
+          queueFlushPromise = null;
+        });
+        return queueFlushPromise;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', () => {
+          if (authState.view === 'app' && authState.household) {
+            flushVideoUploadQueue();
+            loadHouseholdDataFromSupabase(authState.household.id, 'ONLINE');
+          }
+        });
+      }
+
+      async function loadHouseholdDataFromSupabase(householdId, reason) {
+        const hid = householdId || (authState.household && authState.household.id);
+        if (!sb || !hid) return false;
+        const today = todayLocal();
+        const cutoffDate = shiftLocalDate(90);
+        const vitalsSinceIso = new Date(Date.now() - 90 * 86400000).toISOString();
+
+        try {
+          const [
+            hhRes,
+            parRes,
+            ctRes,
+            medRes,
+            logRes,
+            vitRes,
+            escRes,
+            rxRes
+          ] = await Promise.all([
+            sb.from('households').select('id, name, pairing_code, pairing_code_expires_at, freq_times').eq('id', hid).single(),
+            sb.from('parents').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
+            sb.from('contacts').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
+            sb.from('medicines').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
+            sb.from('dose_logs').select('*').eq('household_id', hid).gte('dose_date', cutoffDate).order('dose_date', { ascending: false }),
+            sb.from('vitals').select('*').eq('household_id', hid).gte('recorded_at', vitalsSinceIso).order('recorded_at', { ascending: true }),
+            sb.from('escalations').select('*').eq('household_id', hid).order('occurred_at', { ascending: false }).limit(80),
+            sb.from('prescriptions').select('*').eq('household_id', hid).order('created_at', { ascending: false }).limit(50)
+          ]);
+
+          const firstErr = hhRes.error || parRes.error || ctRes.error || medRes.error || logRes.error || vitRes.error || escRes.error || rxRes.error;
+          if (firstErr) {
+            handleSupabaseError('Could not load household data', firstErr, { silent: reason === 'POLL' });
+            return false;
           }
 
-          const remote = rows[0];
-          lastSeenRemoteUpdatedAt = remote.updated_at;
-          const rData = remote.data;
-          if (!rData || typeof rData !== 'object') return;
+          if (hhRes.data) {
+            authState.household = hhRes.data;
+          }
 
-          const remoteTs = rData.updatedAt || 0;
-          const localTs = state.updatedAt || 0;
+          state.role = getActiveRole();
+          state.language = getSavedLanguage();
+          state.parents = (parRes.data || []).map(mapParentFromDb);
+          state.contacts = (ctRes.data || []).map(mapContactFromDb);
+          state.medicines = (medRes.data || []).map(mapMedicineFromDb);
+          state.doseLogs = (logRes.data || []).map((r) => {
+            const m = mapDoseLogFromDb(r);
+            m._synced = true;
+            return m;
+          });
+          state.vitals = (vitRes.data || []).map(mapVitalFromDb);
+          state.escalations = (escRes.data || []).map(mapEscalationFromDb);
+          state.prescriptions = (rxRes.data || []).map(mapPrescriptionFromDb);
+          state.settings = {
+            freqTimes: (hhRes.data && hhRes.data.freq_times) || JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
+          };
 
-          if (remoteTs > localTs || isInitial && !localTs) {
-            const prevVideoIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
-            const keepDevicePid = state.deviceParentId;
-            const keepDeviceMade = state.deviceSelectionMade;
-            const keepLang = state.language;
-            state = rData.dataVersion !== DATA_VERSION ? migrateToV3(rData) : rData;
-            state.familyCode = code;
-            state.onboarded = true;
-            state.role = getActiveRole();
-            if (state.role === 'parent') {
-              state.deviceParentId = keepDevicePid;
-              state.deviceSelectionMade = keepDeviceMade;
-              state.language = keepLang;
+          // Hydrate snooze & escalation guards for today
+          (state.doseLogs || []).forEach((l) => {
+            if (l.date !== today) return;
+            const k = getDoseKey(l.medicineId, l.date, l.scheduledTime);
+            if (!alarmTracking[k]) {
+              alarmTracking[k] = {
+                triggeredToday: l.status === 'snoozed',
+                snoozedUntil: l.status === 'snoozed' ? l.snoozedUntil : null,
+                lastShownAt: 0,
+                snoozeCount: l.snoozeCount || 0,
+                esc30Sent: false
+              };
             }
-            saveState(state, true, true);
+          });
+          (state.escalations || []).forEach((esc) => {
+            if (esc.type === 'no_response' && todayLocal(new Date(esc.time)) === today) {
+              (state.doseLogs || []).forEach((l) => {
+                if (l.date === today && l.parentId === esc.parentId) {
+                  const k = getDoseKey(l.medicineId, l.date, l.scheduledTime);
+                  if (alarmTracking[k]) alarmTracking[k].esc30Sent = true;
+                }
+              });
+            }
+          });
 
-            if (!isInitial && getActiveRole() === 'family' && authState.view === 'app') {
-              const freshVideo = (state.doseLogs || []).find((l) => l.status === 'taken_video' && !prevVideoIds.has(l.id));
-              if (freshVideo) {
-                const med = state.medicines.find((m) => m.id === freshVideo.medicineId);
-                const par = getParentById(freshVideo.parentId);
+          cloudSyncStatus = 'synced';
+          updateSyncBadgeDOM();
+          prefetchVisibleSignedUrls();
+          if (reason === 'INITIAL' || reason === 'SIGNED_IN') {
+            flushVideoUploadQueue();
+          }
+          return true;
+        } catch (err) {
+          handleSupabaseError('Could not load household data', err, { silent: reason === 'POLL' });
+          return false;
+        }
+      }
+
+      async function refreshMedicinesFromSupabase() {
+        const hid = authState.household && authState.household.id;
+        if (!sb || !hid) return;
+        const { data, error } = await sb.from('medicines').select('*').eq('household_id', hid).order('created_at', { ascending: true });
+        if (error) {
+          handleSupabaseError('Could not refresh medicines', error, { silent: true });
+          return;
+        }
+        state.medicines = (data || []).map(mapMedicineFromDb);
+      }
+
+      function unsubscribeHouseholdRealtime() {
+        if (realtimeChannel && sb) {
+          try { sb.removeChannel(realtimeChannel); } catch (e) {}
+        }
+        realtimeChannel = null;
+        realtimeHouseholdId = null;
+      }
+
+      function mergeRealtimeRow(list, mapped, prepend) {
+        const idx = list.findIndex((item) => item.id === mapped.id);
+        if (idx >= 0) list[idx] = mapped;
+        else if (prepend) list.unshift(mapped);
+        else list.push(mapped);
+      }
+
+      function subscribeHouseholdRealtime(householdId) {
+        if (!sb || !householdId) return;
+        if (realtimeHouseholdId === householdId && realtimeChannel) return;
+        unsubscribeHouseholdRealtime();
+        realtimeHouseholdId = householdId;
+
+        realtimeChannel = sb
+          .channel(`household:${householdId}`)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'dose_logs', filter: `household_id=eq.${householdId}` }, async (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old && payload.old.id) {
+              state.doseLogs = state.doseLogs.filter((l) => l.id !== payload.old.id);
+            } else if (payload.new) {
+              const prev = state.doseLogs.find((l) => l.id === payload.new.id);
+              const mapped = mapDoseLogFromDb(payload.new);
+              mapped._synced = true;
+              mergeRealtimeRow(state.doseLogs, mapped, false);
+
+              const isFreshVideoProof = mapped.status === 'taken_video' &&
+                (!prev || prev.status !== 'taken_video' || (!prev.videoPath && mapped.videoPath));
+              if (getActiveRole() === 'family' && authState.view === 'app' && isFreshVideoProof) {
+                const med = state.medicines.find((m) => m.id === mapped.medicineId);
+                const par = getParentById(mapped.parentId);
                 incomingVideoBanner = {
-                  logId: freshVideo.id,
+                  logId: mapped.id,
                   parentName: parentDisplayName(par),
-                  medicineName: med ? med.name : 'Medicine',
+                  medicineName: mapped.medicineName || (med ? med.name : 'Medicine'),
                   dose: med ? med.dose : '',
-                  capturedAt: freshVideo.capturedAt
+                  capturedAt: mapped.capturedAt
                 };
                 showToast(`Live video proof received from ${parentDisplayName(par)}`);
+                const mediaToSign = [mapped.thumbPath, mapped.videoPath].filter(Boolean);
+                if (mediaToSign.length) ensureSignedUrls(DOSE_VIDEOS_BUCKET, mediaToSign, false);
+              }
+              if (String(mapped.status || '').startsWith('taken')) {
+                await refreshMedicinesFromSupabase();
               }
             }
-            if (authState.view === 'app' && !modalState && !activeAlarm && !cameraState.active && !fridgePreviewState) {
+            cloudSyncStatus = 'synced';
+            updateSyncBadgeDOM();
+            if (authState.view === 'app' && !activeAlarm && !cameraState.active && !fridgePreviewState) {
+              renderApp();
+              if (modalState && modalState.type === 'photo-viewer') renderOverlay();
+            }
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'escalations', filter: `household_id=eq.${householdId}` }, (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old && payload.old.id) {
+              state.escalations = state.escalations.filter((x) => x.id !== payload.old.id);
+            } else if (payload.new) {
+              const mapped = mapEscalationFromDb(payload.new);
+              mergeRealtimeRow(state.escalations, mapped, true);
+              state.escalations.sort((a, b) => (b.time || 0) - (a.time || 0));
+              if (payload.eventType === 'INSERT' && getActiveRole() === 'family' && authState.view === 'app') {
+                showToast(mapped.message);
+              }
+            }
+            if (authState.view === 'app' && !activeAlarm && !cameraState.active && !fridgePreviewState) {
               renderApp();
             }
-          } else if (isInitial && localTs > remoteTs) {
-            await pushToSupabaseNow();
-          }
-        } catch (e) {
-          cloudSyncStatus = 'offline';
-        }
-        updateSyncBadgeDOM();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'vitals', filter: `household_id=eq.${householdId}` }, (payload) => {
+            if (payload.eventType === 'DELETE' && payload.old && payload.old.id) {
+              state.vitals = state.vitals.filter((v) => v.id !== payload.old.id);
+            } else if (payload.new) {
+              const mapped = mapVitalFromDb(payload.new);
+              mergeRealtimeRow(state.vitals, mapped, false);
+              state.vitals.sort((a, b) => (a.time || 0) - (b.time || 0));
+            }
+            if (authState.view === 'app' && !activeAlarm && !cameraState.active && !fridgePreviewState) {
+              renderApp();
+            }
+          })
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              cloudSyncStatus = 'synced';
+              updateSyncBadgeDOM();
+            }
+          });
       }
 
       /* =========================================================
@@ -1638,9 +1879,8 @@
       }
 
       /* =========================================================
-         5. AUTH ROUTING, STATE, SYNC & DOCTOR LINK LOADER
+         5. AUTH ROUTING, STATE, REALTIME & DOCTOR LINK LOADER
       ========================================================= */
-      const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('careloop_sync') : null;
       const authState = {
         initialized: false,
         loading: true,
@@ -1661,7 +1901,7 @@
         busy: false
       };
 
-      let state = loadState();
+      let state = createEmptyState();
       let selectedFamilyParentId = 'all'; // 'all' | parent.id
       let incomingVideoBanner = null;
       let doctorLinkView = null; // null | { expired, payload }
@@ -1709,6 +1949,11 @@
       }
 
       function resetClientSessionState() {
+        unsubscribeHouseholdRealtime();
+        Object.keys(signedUrlCache).forEach((k) => delete signedUrlCache[k]);
+        Object.keys(localQueuePreviewCache).forEach((k) => delete localQueuePreviewCache[k]);
+        Object.keys(alarmTracking).forEach((k) => delete alarmTracking[k]);
+        pendingSignedUrlFetches.clear();
         authState.session = null;
         authState.user = null;
         authState.member = null;
@@ -1721,7 +1966,6 @@
         authState.error = null;
         authState.notice = null;
         authState.busy = false;
-        lastSeenRemoteUpdatedAt = null;
         incomingVideoBanner = null;
         summaryGenerated = false;
         selectedFamilyParentId = 'all';
@@ -1741,7 +1985,8 @@
           .select('id, user_id, role, parent_id, display_name, email, joined_at')
           .eq('household_id', hid)
           .order('joined_at', { ascending: true });
-        if (!error && Array.isArray(data)) {
+        if (handleSupabaseError('Could not load household members', error, { silent: true })) return;
+        if (Array.isArray(data)) {
           authState.members = data;
         }
       }
@@ -1749,12 +1994,16 @@
       async function persistDeviceParentSelection(parentId) {
         if (!authState.member) return;
         const val = parentId || null;
-        try {
-          localStorage.setItem('careloop_device_choice_' + authState.member.id, val || 'shared');
-        } catch (e) {}
+        const par = val ? getParentById(val) : null;
+        const label = par ? parentDisplayName(par) : 'Shared phone';
         authState.member.parent_id = val;
+        authState.member.display_name = label;
         if (sb) {
-          await sb.from('household_members').update({ parent_id: val }).eq('id', authState.member.id);
+          const { error } = await sb
+            .from('household_members')
+            .update({ parent_id: val, display_name: label })
+            .eq('id', authState.member.id);
+          handleSupabaseError('Could not save device selection', error);
         }
       }
 
@@ -1845,7 +2094,8 @@
           const picked = (!session.user.is_anonymous ? list.find((r) => r.role === 'family') : null) || list[0];
           let hh = picked.households || null;
           if (!hh) {
-            const { data: hhRow } = await sb.from('households').select('*').eq('id', picked.household_id).maybeSingle();
+            const { data: hhRow, error: hhErr } = await sb.from('households').select('*').eq('id', picked.household_id).maybeSingle();
+            if (hhErr) throw hhErr;
             hh = hhRow || { id: picked.household_id, name: 'Family' };
           }
           if (myEpoch !== routeEpoch) return;
@@ -1855,18 +2105,13 @@
           authState.household = hh;
 
           if (prevHouseholdId !== hh.id || reason === 'INITIAL' || reason === 'SIGNED_IN') {
-            lastSeenRemoteUpdatedAt = null;
-            state = loadState(hh.id);
-            state.familyCode = hh.id;
-            state.onboarded = true;
+            state = createEmptyState();
             state.role = picked.role;
             if (picked.role === 'parent') {
-              let savedChoice = null;
-              try { savedChoice = localStorage.getItem('careloop_device_choice_' + picked.id); } catch (e) {}
               if (picked.parent_id) {
                 state.deviceParentId = picked.parent_id;
                 state.deviceSelectionMade = true;
-              } else if (savedChoice === 'shared') {
+              } else if (picked.display_name === 'Shared phone') {
                 state.deviceParentId = null;
                 state.deviceSelectionMade = true;
               } else {
@@ -1874,17 +2119,14 @@
                 state.deviceSelectionMade = false;
               }
             }
-            if (pendingInlineMediaMigration && state.doseLogs) {
-              await migrateInlineMediaToIdb(state.doseLogs);
-              pendingInlineMediaMigration = false;
-            }
-            await preloadVisibleMedia();
-            await pullFromSupabase(true);
+            await loadHouseholdDataFromSupabase(hh.id, reason);
             if (picked.role === 'parent' && state.parents.length === 1 && !state.deviceSelectionMade) {
               state.deviceParentId = state.parents[0].id;
               state.deviceSelectionMade = true;
             }
           }
+
+          subscribeHouseholdRealtime(hh.id);
 
           if (picked.role === 'family') {
             await loadHouseholdMembers(hh.id);
@@ -1899,10 +2141,6 @@
           renderApp();
           renderOverlay();
 
-          if (pendingMigrationMessage) {
-            showToast(pendingMigrationMessage);
-            pendingMigrationMessage = null;
-          }
           if (authState.view === 'app' && getActiveRole() === 'parent') {
             recordParentHeartbeat(true);
             checkScheduleTick();
@@ -1930,48 +2168,6 @@
         const parts = p.name.trim().split(/\s+/);
         return (parts[0][0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
       }
-
-      function handleRemoteSync(msg) {
-        if (authState.view !== 'app' || !authState.household) return;
-        const prevIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
-        const loaded = loadState(authState.household.id);
-        loaded.role = getActiveRole();
-        loaded.onboarded = true;
-        if (loaded.role === 'parent') {
-          loaded.deviceParentId = state.deviceParentId;
-          loaded.deviceSelectionMade = state.deviceSelectionMade;
-        }
-        state = loaded;
-
-        if (getActiveRole() === 'family') {
-          if (msg && msg.type === 'DOSE_VIDEO_SENT') {
-            incomingVideoBanner = { logId: msg.logId, parentName: msg.parentName, medicineName: msg.medicineName, dose: msg.dose, capturedAt: msg.capturedAt };
-            showToast(`Live video proof received from ${msg.parentName || 'Parent'}`);
-          } else {
-            const freshVideo = (state.doseLogs || []).find((l) => l.status === 'taken_video' && !prevIds.has(l.id));
-            if (freshVideo) {
-              const med = state.medicines.find((m) => m.id === freshVideo.medicineId);
-              const par = getParentById(freshVideo.parentId);
-              incomingVideoBanner = { logId: freshVideo.id, parentName: parentDisplayName(par), medicineName: med ? med.name : 'Medicine', dose: med ? med.dose : '', capturedAt: freshVideo.capturedAt };
-              showToast(`Live video proof received from ${parentDisplayName(par)}`);
-            }
-          }
-          preloadVisibleMedia();
-          renderApp();
-        } else if (getActiveRole() === 'parent') {
-          renderApp();
-          checkScheduleTick();
-        }
-      }
-
-      if (syncChannel) {
-        syncChannel.onmessage = (ev) => handleRemoteSync(ev.data);
-      }
-      window.addEventListener('storage', (ev) => {
-        if (authState.household && ev.key === getStateStorageKey(authState.household.id)) {
-          handleRemoteSync({ type: 'STORAGE_SYNC' });
-        }
-      });
 
       let parentScreen = 'home'; // 'home' | 'vitals'
       let vitalsStep = 'choice'; // 'whose' | 'choice' | 'bp' | 'sugar' | 'result'
@@ -2074,50 +2270,69 @@
         return Math.round((taken / relevant.length) * 100);
       }
 
-      function addEscalation(message, type, parentId) {
+      async function addEscalation(message, type, parentId) {
+        const hid = authState.household && authState.household.id;
         const fallbackPid = state.parents[0] ? state.parents[0].id : null;
-        state.escalations.unshift({ id: uuid(), parentId: parentId || fallbackPid, time: Date.now(), message, type });
-        saveState(state);
+        const entry = {
+          id: uuid(),
+          parentId: parentId || fallbackPid,
+          time: Date.now(),
+          message: sanitizeEscalationMessage(message),
+          type: type || 'info'
+        };
+        state.escalations.unshift(entry);
+        if (!sb || !hid) return;
+        const { error } = await sb.from('escalations').insert({
+          id: entry.id,
+          household_id: hid,
+          parent_id: entry.parentId,
+          message: entry.message,
+          type: entry.type,
+          occurred_at: new Date(entry.time).toISOString()
+        });
+        handleSupabaseError('Could not log alert', error);
       }
 
       // Feature B: Parent Activity Heartbeat (throttled 60s for taps)
       let lastTapHeartbeatAt = 0;
-      function recordParentHeartbeat(force) {
-        if (authState.view !== 'app' || !authState.household || getActiveRole() !== 'parent') return;
+      async function recordParentHeartbeat(force) {
+        if (authState.view !== 'app' || !authState.household || getActiveRole() !== 'parent' || !sb) return;
         const now = Date.now();
         if (!force && (now - lastTapHeartbeatAt < 60000)) return;
         lastTapHeartbeatAt = now;
-        let updated = false;
+        const isoNow = new Date(now).toISOString();
+        const pids = [];
         state.parents.forEach((p) => {
           if (!state.deviceParentId || p.id === state.deviceParentId) {
             p.lastActiveAt = now;
-            updated = true;
+            pids.push(p.id);
           }
         });
-        if (updated) saveState(state);
+        if (!pids.length) return;
+        const { error } = await sb.from('parents').update({ last_active_at: isoNow }).in('id', pids);
+        handleSupabaseError('Could not update activity status', error, { silent: !force });
       }
 
-      function evaluateInactivityEscalations() {
+      async function evaluateInactivityEscalations() {
+        const hid = authState.household && authState.household.id;
+        if (!sb || !hid) return;
         const now = Date.now();
-        let added = false;
-        state.parents.forEach((p) => {
+        for (const p of state.parents) {
           const limitMs = (p.inactivityHours || 12) * 3600000;
           if (p.lastActiveAt && (now - p.lastActiveAt > limitMs)) {
             if (p.inactivityAlertedForActiveAt !== p.lastActiveAt) {
               p.inactivityAlertedForActiveAt = p.lastActiveAt;
+              const isoAlertAt = new Date(p.lastActiveAt).toISOString();
               const hrs = Math.round((now - p.lastActiveAt) / 3600000);
-              state.escalations.unshift({
-                id: uuid(),
-                parentId: p.id,
-                time: now,
-                message: `${parentDisplayName(p)} inactive for ${hrs} h`,
-                type: 'inactivity'
-              });
-              added = true;
+              const { error: pErr } = await sb
+                .from('parents')
+                .update({ inactivity_alerted_for_active_at: isoAlertAt })
+                .eq('id', p.id);
+              if (handleSupabaseError('Could not record inactivity check', pErr, { silent: true })) continue;
+              await addEscalation(`${parentDisplayName(p)} inactive for ${hrs} h`, 'inactivity', p.id);
             }
           }
-        });
-        if (added) saveState(state);
+        }
       }
 
       /* =========================================================
@@ -2274,9 +2489,12 @@
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           if (activeAlarm) acquireWakeLock();
-          if (authState.view === 'app') {
+          if (authState.view === 'app' && authState.household) {
             recordParentHeartbeat(true);
-            pullFromSupabase(false);
+            flushVideoUploadQueue();
+            loadHouseholdDataFromSupabase(authState.household.id, 'POLL').then((ok) => {
+              if (ok && authState.view === 'app' && !activeAlarm && !cameraState.active && !fridgePreviewState) renderApp();
+            });
           }
         }
       });
@@ -2347,11 +2565,12 @@
           const elapsed = now - item.scheduledMs;
 
           if (elapsed >= 60 * 60000) {
-            upsertDoseLog(item.medicine.id, item.date, item.scheduledTime, {
+            const missedLog = upsertDoseLog(item.medicine.id, item.date, item.scheduledTime, {
               parentId: item.parentId,
               status: 'missed',
               reason: 'No response within 60 minutes'
             });
+            upsertDoseLogToSupabase(missedLog, { silent: true });
             addEscalation(`Dose missed (${parentDisplayName(item.parent)} · ${item.medicine.name})`, 'missed', item.parentId);
             if (activeAlarm && activeAlarm.medicineId === item.medicine.id && activeAlarm.scheduledTime === item.scheduledTime) {
               closeAlarmOverlay();
@@ -2367,7 +2586,7 @@
           }
 
           const matchesDevice = !state.deviceParentId || item.parentId === state.deviceParentId;
-          if (getActiveRole() === 'parent' && state.onboarded && (state.deviceSelectionMade || state.parents.length === 1) && matchesDevice && elapsed >= 0 && elapsed < 60 * 60000) {
+          if (authState.view === 'app' && authState.household && getActiveRole() === 'parent' && (state.deviceSelectionMade || state.parents.length === 1) && matchesDevice && elapsed >= 0 && elapsed < 60 * 60000) {
             if (tr.snoozedUntil) {
               if (now >= tr.snoozedUntil) dueCandidates.push(item);
             } else if (!tr.triggeredToday || (!activeAlarm && (now - tr.lastShownAt >= 5 * 60000))) {
@@ -2402,33 +2621,44 @@
         const fallbackPid = state.parents[0] ? state.parents[0].id : null;
         const parentId = (fields && fields.parentId) || (med && med.parentId) || fallbackPid;
         const idx = state.doseLogs.findIndex((l) => l.medicineId === medicineId && l.date === dateStr && l.scheduledTime === scheduledTime);
+        let logObj;
         if (idx >= 0) {
-          state.doseLogs[idx] = { ...state.doseLogs[idx], parentId, ...fields };
+          state.doseLogs[idx] = { ...state.doseLogs[idx], parentId, ...(fields || {}) };
+          logObj = state.doseLogs[idx];
         } else {
-          state.doseLogs.push({
-            id: uuid(),
+          logObj = {
+            id: (fields && fields.id) || uuid(),
             parentId,
             medicineId,
+            medicineName: med ? med.name : null,
             date: dateStr,
             scheduledTime,
             status: 'taken',
             reason: '',
-            videoKey: null,
-            posterKey: null,
-            capturedAt: null,
-            captureSource: null,
+            snoozeCount: 0,
+            snoozedUntil: null,
+            videoPath: null,
+            thumbPath: null,
             photoHash: null,
             reuseFlag: false,
-            snoozeCount: 0,
-            ...fields
-          });
+            capturedAt: null,
+            captureSource: null,
+            videoDuration: null,
+            ...(fields || {})
+          };
+          state.doseLogs.push(logObj);
         }
-        saveState(state);
+        return logObj;
       }
 
-      function decrementStock(medicineId) {
+      async function decrementStock(medicineId) {
         const med = state.medicines.find((m) => m.id === medicineId);
-        if (med && typeof med.stock === 'number' && med.stock > 0) med.stock = Math.max(0, med.stock - 1);
+        if (!med || typeof med.stock !== 'number' || med.stock <= 0) return;
+        med.stock = Math.max(0, med.stock - 1);
+        if (sb && authState.household) {
+          const { error } = await sb.from('medicines').update({ stock: med.stock }).eq('id', med.id);
+          handleSupabaseError('Could not update medicine stock', error);
+        }
       }
 
       function showConfirmation(timeText) {
@@ -2448,22 +2678,16 @@
         }, 2400);
       }
 
-      function resolveDoseDirect(status, extra) {
+      async function resolveDoseDirect(status, extra) {
         if (!activeAlarm) return;
         const { medicineId, parentId, date, scheduledTime } = activeAlarm;
         const now = Date.now();
-        upsertDoseLog(medicineId, date, scheduledTime, {
+        const logObj = upsertDoseLog(medicineId, date, scheduledTime, {
           parentId,
           status,
           capturedAt: status.startsWith('taken') ? now : null,
           ...(extra || {})
         });
-        if (status.startsWith('taken')) decrementStock(medicineId);
-        if (status === 'taken_no_photo' || status === 'taken_no_video') {
-          const med = state.medicines.find((m) => m.id === medicineId);
-          addEscalation(`Taken without video (${med ? med.name : 'Medicine'}) · Verification flag logged`, 'flag', parentId);
-        }
-        saveState(state);
         if (status.startsWith('taken')) {
           showConfirmation(formatTimestamp12(now));
         } else {
@@ -2471,9 +2695,15 @@
           renderApp();
           checkScheduleTick();
         }
+        await upsertDoseLogToSupabase(logObj);
+        if (status.startsWith('taken')) await decrementStock(medicineId);
+        if (status === 'taken_no_photo' || status === 'taken_no_video') {
+          const med = state.medicines.find((m) => m.id === medicineId);
+          await addEscalation(`Taken without video (${med ? med.name : 'Medicine'}) · Verification flag logged`, 'flag', parentId);
+        }
       }
 
-      function snoozeActiveAlarm() {
+      async function snoozeActiveAlarm() {
         if (!activeAlarm) return;
         const { medicineId, parentId, date, scheduledTime } = activeAlarm;
         const key = getDoseKey(medicineId, date, scheduledTime);
@@ -2482,10 +2712,16 @@
         tr.snoozeCount += 1;
         tr.snoozedUntil = Date.now() + 15 * 60000;
         alarmTracking[key] = tr;
-        upsertDoseLog(medicineId, date, scheduledTime, { parentId, status: 'snoozed', snoozeCount: tr.snoozeCount });
+        const logObj = upsertDoseLog(medicineId, date, scheduledTime, {
+          parentId,
+          status: 'snoozed',
+          snoozeCount: tr.snoozeCount,
+          snoozedUntil: tr.snoozedUntil
+        });
         closeAlarmOverlay();
         renderApp();
         checkScheduleTick();
+        await upsertDoseLogToSupabase(logObj);
       }
 
       function computeAverageHash16(sourceCanvas) {
@@ -2702,59 +2938,90 @@
           return;
         }
 
+        const hid = authState.household && authState.household.id;
+        if (!hid) {
+          showToast('Not connected to household.');
+          return;
+        }
+
         const { medicineId, parentId, date, scheduledTime } = activeAlarm;
         const med = state.medicines.find((m) => m.id === medicineId);
         const par = getParentById(parentId);
         const existing = findDoseLog(medicineId, date, scheduledTime);
         const logId = existing ? existing.id : uuid();
-        const videoKey = 'dose_video_' + logId;
-        const posterKey = 'dose_poster_' + logId;
+        const videoDataUrl = cameraState.previewVideoUrl;
+        const posterDataUrl = cameraState.previewPosterUrl;
+        const capturedAt = cameraState.capturedAt;
+        const videoDuration = cameraState.videoDuration;
+        const thumbHash = cameraState.previewHash;
+        const reuseFlag = cameraState.previewReuseFlag;
+        const isMp4 = /^data:video\/mp4/i.test(videoDataUrl);
+        const videoPath = `${hid}/${parentId}/${logId}.${isMp4 ? 'mp4' : 'webm'}`;
+        const thumbPath = posterDataUrl ? `${hid}/${parentId}/${logId}_thumb.jpg` : null;
 
-        await idbPut(videoKey, cameraState.previewVideoUrl);
-        if (cameraState.previewPosterUrl) await idbPut(posterKey, cameraState.previewPosterUrl);
+        await idbQueuePut({
+          logId,
+          householdId: hid,
+          parentId,
+          medicineId,
+          medicineName: med ? med.name : null,
+          doseDate: date,
+          scheduledTime,
+          videoPath,
+          thumbPath,
+          videoDataUrl,
+          posterDataUrl,
+          duration: videoDuration,
+          capturedAt,
+          thumbHash,
+          reuseFlag,
+          createdAt: Date.now()
+        });
 
-        // Upload video & poster to Supabase Storage for cross-device playback
-        const [videoUrl, posterUrl] = await Promise.all([
-          uploadMediaToSupabase(videoKey, cameraState.previewVideoUrl),
-          cameraState.previewPosterUrl ? uploadMediaToSupabase(posterKey, cameraState.previewPosterUrl) : Promise.resolve(null)
-        ]);
-
-        upsertDoseLog(medicineId, date, scheduledTime, {
+        const logObj = upsertDoseLog(medicineId, date, scheduledTime, {
           id: logId,
           parentId,
+          medicineName: med ? med.name : null,
           status: 'taken_video',
-          videoKey,
-          posterKey,
-          videoUrl,
-          posterUrl,
-          videoDuration: cameraState.videoDuration,
-          capturedAt: cameraState.capturedAt,
+          videoPath: null,
+          thumbPath: null,
+          videoDuration,
+          capturedAt,
           captureSource: 'live_video',
-          photoHash: cameraState.previewHash,
-          reuseFlag: cameraState.previewReuseFlag
+          photoHash: thumbHash,
+          reuseFlag
         });
-        decrementStock(medicineId);
 
-        if (cameraState.previewReuseFlag) {
-          addEscalation(`Video looks reused (${parentDisplayName(par)} · ${med ? med.name : 'Medicine'}) · Please verify`, 'flag', parentId);
-        }
-        saveState(state);
-        pushToSupabaseNow();
+        showConfirmation(formatTimestamp12(capturedAt));
 
-        if (syncChannel) {
-          try {
-            syncChannel.postMessage({
-              type: 'DOSE_VIDEO_SENT',
-              logId,
-              parentName: parentDisplayName(par),
-              medicineName: med ? med.name : 'Medicine',
-              dose: med ? med.dose : '',
-              capturedAt: cameraState.capturedAt
-            });
-          } catch (e) {}
+        let uploadedThumb = null;
+        let uploadedVideo = null;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          const [tRes, vRes] = await Promise.all([
+            thumbPath ? uploadToPrivateBucket(DOSE_VIDEOS_BUCKET, thumbPath, posterDataUrl, { silent: false }) : Promise.resolve({ path: null }),
+            uploadToPrivateBucket(DOSE_VIDEOS_BUCKET, videoPath, videoDataUrl, { silent: false })
+          ]);
+          uploadedThumb = tRes.path;
+          uploadedVideo = vRes.path;
         }
 
-        showConfirmation(formatTimestamp12(cameraState.capturedAt));
+        if (uploadedThumb) logObj.thumbPath = uploadedThumb;
+        if (uploadedVideo) logObj.videoPath = uploadedVideo;
+
+        const dbRes = await upsertDoseLogToSupabase(logObj);
+        await decrementStock(medicineId);
+
+        if (reuseFlag) {
+          await addEscalation(`Video looks reused (${parentDisplayName(par)} · ${med ? med.name : 'Medicine'}) · Please verify`, 'flag', parentId);
+        }
+
+        if (dbRes.ok && uploadedVideo && (!thumbPath || uploadedThumb)) {
+          await idbQueueDelete(logId);
+          if (uploadedThumb) ensureSignedUrl(DOSE_VIDEOS_BUCKET, uploadedThumb, false);
+          if (uploadedVideo) ensureSignedUrl(DOSE_VIDEOS_BUCKET, uploadedVideo, false);
+        } else {
+          showToast('Saved offline on this device. Will upload automatically when online.');
+        }
       }
 
       async function retakeLiveVideo() {
@@ -2802,7 +3069,7 @@
           reader.onload = () => {
             const img = new Image();
             img.onload = () => {
-              const maxEdge = 1600;
+              const maxEdge = 1280;
               const longSide = Math.max(img.width, img.height);
               const scale = longSide > maxEdge ? maxEdge / longSide : 1;
               const w = Math.round(img.width * scale);
@@ -2810,7 +3077,7 @@
               const canvas = document.createElement('canvas');
               canvas.width = w; canvas.height = h;
               canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-              const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
               resolve(dataUrl);
             };
             img.onerror = () => reject(new Error('Could not load image'));
@@ -2860,10 +3127,14 @@
             return;
           }
 
+          const hid = authState.household && authState.household.id;
           const rxId = uuid();
-          const imageKey = 'rx_img_' + rxId;
-          await idbPut(imageKey, dataUrl);
-          const imageUrl = await uploadMediaToSupabase(imageKey, dataUrl);
+          const rxObjectPath = (hid && parentId) ? `${hid}/${parentId}/${rxId}.jpg` : null;
+          let uploadedImagePath = null;
+          if (rxObjectPath) {
+            const up = await uploadToPrivateBucket(RX_BUCKET, rxObjectPath, dataUrl, { silent: false });
+            uploadedImagePath = up.path;
+          }
 
           const resp = await callLocalApi('/api/scan-prescription', {
             image_base64: base64,
@@ -2886,22 +3157,35 @@
             return;
           }
 
+          const rxDate = ai.rx_date || todayLocal();
+          const rxDoctor = ai.doctor_name || '';
+          if (sb && hid) {
+            const { error: rxErr } = await sb.from('prescriptions').insert({
+              id: rxId,
+              household_id: hid,
+              parent_id: parentId || null,
+              image_path: uploadedImagePath,
+              doctor_name: rxDoctor,
+              rx_date: rxDate,
+              ai_result: ai
+            });
+            handleSupabaseError('Could not save prescription record', rxErr);
+          }
+
           const rxRecord = {
             id: rxId,
             parentId,
-            imageKey,
-            imageUrl,
-            doctorName: ai.doctor_name || '',
-            rxDate: ai.rx_date || todayLocal(),
+            imagePath: uploadedImagePath,
+            doctorName: rxDoctor,
+            rxDate,
             aiResult: ai,
             createdAt: Date.now()
           };
           state.prescriptions = state.prescriptions || [];
           state.prescriptions.unshift(rxRecord);
-          saveState(state);
 
           modalState.step = 'review';
-          modalState.imageKey = imageKey;
+          modalState.rxId = rxId;
           modalState.imageDataUrl = dataUrl;
           modalState.zoomed = false;
           modalState.doctorName = ai.doctor_name || '';
@@ -2972,7 +3256,19 @@
             med.onemgQuery = resp.query || null;
             med.onemgMode = resp.mode || null;
             med.onemgCheckedAt = Date.now();
-            saveState(state);
+            if (sb && authState.household) {
+              const { error } = await sb
+                .from('medicines')
+                .update({
+                  onemg_url: med.onemgUrl,
+                  onemg_product_name: med.onemgProductName,
+                  onemg_query: med.onemgQuery,
+                  onemg_mode: med.onemgMode,
+                  onemg_checked_at: new Date(med.onemgCheckedAt).toISOString()
+                })
+                .eq('id', med.id);
+              handleSupabaseError('Could not save 1mg link', error);
+            }
           }
 
           modalState = {
@@ -3988,8 +4284,14 @@
                 else if (status === 'due') { dotClass = 'warning'; chipClass = 'chip-warning'; statusLabel = 'Due now'; }
 
                 const showThumb = status === 'taken_video' || status === 'taken_photo';
-                const thumbImg = log ? (mediaCache[log.posterKey] || log.posterUrl || null) : null;
-                const hasVideo = !!(log && (log.videoKey || log.videoUrl));
+                const localPreview = log ? localQueuePreviewCache[log.id] : null;
+                const thumbImg = log
+                  ? (getCachedSignedUrl(DOSE_VIDEOS_BUCKET, log.thumbPath) || (localPreview && localPreview.posterDataUrl) || null)
+                  : null;
+                if (showThumb && log && log.thumbPath && !thumbImg) {
+                  ensureSignedUrls(DOSE_VIDEOS_BUCKET, [log.thumbPath, log.videoPath].filter(Boolean), false);
+                }
+                const hasVideo = !!(log && (log.videoPath || (localPreview && localPreview.videoDataUrl) || log.status === 'taken_video'));
 
                 return `
                   <div class="timeline-row">
@@ -4840,10 +5142,18 @@
           const log = state.doseLogs.find((l) => l.id === modalState.logId);
           const med = log ? state.medicines.find((m) => m.id === log.medicineId) : null;
           const par = log ? getParentById(log.parentId) : null;
-          const videoData = log ? (mediaCache[log.videoKey] || log.videoUrl || null) : null;
-          const posterData = log ? (mediaCache[log.posterKey] || log.posterUrl || null) : null;
-          if (log && log.videoKey && !mediaCache[log.videoKey]) idbGet(log.videoKey).then((v) => { if (v) renderOverlay(); });
-          if (log && log.posterKey && !mediaCache[log.posterKey]) idbGet(log.posterKey).then((v) => { if (v) renderOverlay(); });
+          const localPreview = log ? localQueuePreviewCache[log.id] : null;
+          const videoData = log
+            ? (getCachedSignedUrl(DOSE_VIDEOS_BUCKET, log.videoPath) || (localPreview && localPreview.videoDataUrl) || null)
+            : null;
+          const posterData = log
+            ? (getCachedSignedUrl(DOSE_VIDEOS_BUCKET, log.thumbPath) || (localPreview && localPreview.posterDataUrl) || null)
+            : null;
+          if (log && ((log.videoPath && !videoData) || (log.thumbPath && !posterData))) {
+            ensureSignedUrls(DOSE_VIDEOS_BUCKET, [log.videoPath, log.thumbPath].filter(Boolean), true);
+          } else if (log && !videoData && !localPreview) {
+            idbQueueGet(log.id).then((q) => { if (q && (q.videoDataUrl || q.posterDataUrl) && modalState && modalState.type === 'photo-viewer') renderOverlay(); });
+          }
 
           root.innerHTML = `
             <div class="photo-viewer">
@@ -4857,7 +5167,7 @@
               <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:16px 0;">
                 ${videoData ? `<video src="${videoData}" poster="${posterData || ''}" controls autoplay playsinline loop style="max-width:100%;max-height:72dvh;border-radius:16px;background:#000;"></video>` :
                   posterData ? `<img src="${posterData}" alt="Dose proof" style="max-width:100%;max-height:72dvh;border-radius:16px;" />` :
-                  `<div style="text-align:center;color:rgba(255,255,255,0.8);"><div style="margin-bottom:12px;">${verifiedPlaceholderSvg()}</div><div>Verified dose record</div></div>`}
+                  `<div style="text-align:center;color:rgba(255,255,255,0.8);"><div style="margin-bottom:12px;">${verifiedPlaceholderSvg()}</div><div>${log && log.videoPath ? 'Loading video proof…' : 'Verified dose record (video waiting to upload)'}</div></div>`}
               </div>
               <div style="text-align:center;">${log && log.reuseFlag ? `<span class="chip chip-warning">Video looks reused — please verify</span>` : ''}</div>
             </div>
@@ -6006,14 +6316,6 @@
             if (!sb || authState.busy) return;
             authState.busy = true;
             renderOverlay();
-            const mid = authState.member && authState.member.id;
-            const hid = authState.household && authState.household.id;
-            if (mid) {
-              try { localStorage.removeItem('careloop_device_choice_' + mid); } catch (err) {}
-            }
-            if (hid) {
-              try { localStorage.removeItem(getStateStorageKey(hid)); } catch (err) {}
-            }
             try { await sb.auth.signOut(); } catch (err) {}
             resetClientSessionState();
             modalState = null;
@@ -6057,9 +6359,10 @@
               }
               const toClear = new Set(deletedHids);
               if (currentHid) toClear.add(currentHid);
-              toClear.forEach((hid) => {
-                try { localStorage.removeItem(getStateStorageKey(hid)); } catch (err) {}
-              });
+              for (const hid of toClear) {
+                const queued = await idbQueueGetAll(hid);
+                for (const item of queued) await idbQueueDelete(item.logId);
+              }
               try { await sb.auth.signOut({ scope: 'local' }); } catch (err) {}
               resetClientSessionState();
               modalState = null;
@@ -6080,24 +6383,28 @@
             const pid = target.getAttribute('data-parent-id') || null;
             state.deviceParentId = pid;
             state.deviceSelectionMade = true;
-            saveState(state);
-            await persistDeviceParentSelection(pid);
             modalState = null;
-            recordParentHeartbeat(true);
             renderOverlay();
             renderApp();
+            await persistDeviceParentSelection(pid);
+            recordParentHeartbeat(true);
             checkScheduleTick();
             break;
           }
 
           case 'set-lang': {
-            const lang = target.getAttribute('data-lang') === 'hi' ? 'hi' : 'en';
+            const lang = saveLanguagePreference(target.getAttribute('data-lang'));
             state.language = lang;
             if (state.deviceParentId) {
               const p = getParentById(state.deviceParentId);
-              if (p) p.language = lang;
+              if (p && p.id === state.deviceParentId) {
+                p.language = lang;
+                if (sb && authState.view === 'app') {
+                  const { error } = await sb.from('parents').update({ language: lang }).eq('id', p.id);
+                  handleSupabaseError('Could not save language preference', error, { silent: true });
+                }
+              }
             }
-            saveState(state);
             renderApp();
             break;
           }
@@ -6147,6 +6454,7 @@
             break;
 
           case 'vitals-save': {
+            const hid = authState.household && authState.household.id;
             const pid = vitalsDraft.parentId || state.deviceParentId || (state.parents[0] && state.parents[0].id);
             if (!pid) { showToast('No parent profile found.'); return; }
             const par = getParentById(pid);
@@ -6160,12 +6468,25 @@
               context: vitalsDraft.type === 'sugar' ? vitalsDraft.context : null,
               time: Date.now()
             };
+            if (sb && hid) {
+              const { error } = await sb.from('vitals').insert({
+                id: entry.id,
+                household_id: hid,
+                parent_id: entry.parentId,
+                type: entry.type,
+                systolic: entry.systolic,
+                diastolic: entry.diastolic,
+                value: entry.value,
+                context: entry.context,
+                recorded_at: new Date(entry.time).toISOString()
+              });
+              if (handleSupabaseError('Could not save reading', error)) return;
+            }
             state.vitals.push(entry);
             if (classifyVital(entry) === 'high') {
               const desc = entry.type === 'bp' ? `BP ${entry.systolic}/${entry.diastolic}` : `Sugar ${entry.value} mg/dL`;
-              addEscalation(`High reading recorded (${parentDisplayName(par)} · ${desc})`, 'high_vital', pid);
+              await addEscalation(`High reading recorded (${parentDisplayName(par)} · ${desc})`, 'high_vital', pid);
             }
-            saveState(state);
             lastVitalsResult = entry;
             vitalsStep = 'result';
             renderApp();
@@ -6255,19 +6576,39 @@
           case 'med-save': {
             syncMedDraftInputs();
             const d = modalState.draft;
+            const hid = authState.household && authState.household.id;
             if (!d.name.trim()) { showToast('Please enter a medicine name.'); return; }
             d.name = d.name.trim();
             d.dose = d.dose.trim() || '1 tablet';
             d.times = d.times.filter(Boolean).sort();
             if (!d.times.length) d.times = ['08:00'];
-            if (d.id) {
-              const i = state.medicines.findIndex((m) => m.id === d.id);
-              if (i >= 0) state.medicines[i] = { ...d };
-            } else {
-              d.id = uuid();
-              state.medicines.push({ ...d });
+            if (!d.id) d.id = uuid();
+            const dbMed = {
+              id: d.id,
+              household_id: hid,
+              parent_id: d.parentId,
+              name: d.name,
+              generic_name: d.genericName || null,
+              dose: d.dose,
+              times: d.times,
+              food: d.food || 'after',
+              color: d.color || '#F3F2EE',
+              shape: d.shape || 'round',
+              photo_required: d.photoRequired !== false,
+              stock: typeof d.stock === 'number' ? d.stock : parseInt(d.stock || '30', 10),
+              source: d.source || 'manual',
+              end_date: d.endDate || null,
+              notes: d.notes || ''
+            };
+            const existsIdx = state.medicines.findIndex((m) => m.id === d.id);
+            if (sb && hid) {
+              const { error } = existsIdx >= 0
+                ? await sb.from('medicines').update(dbMed).eq('id', d.id)
+                : await sb.from('medicines').insert(dbMed);
+              if (handleSupabaseError('Could not save medicine', error)) return;
             }
-            saveState(state);
+            if (existsIdx >= 0) state.medicines[existsIdx] = { ...state.medicines[existsIdx], ...d };
+            else state.medicines.push({ ...d });
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6283,8 +6624,11 @@
           }
           case 'med-delete-exec': {
             const medId = target.getAttribute('data-med-id');
+            if (sb && authState.household) {
+              const { error } = await sb.from('medicines').delete().eq('id', medId);
+              if (handleSupabaseError('Could not remove medicine', error)) return;
+            }
             state.medicines = state.medicines.filter((m) => m.id !== medId);
-            saveState(state);
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6310,13 +6654,14 @@
             break;
           case 'rx-save-all': {
             syncRxReviewInputs();
+            const hid = authState.household && authState.household.id;
             const selected = modalState.items.filter((x) => x.checked && x.name.trim());
             if (!selected.length) { showToast('Select at least one medicine to save.'); return; }
             const today = todayLocal();
-            selected.forEach((item, idx) => {
+            const newMeds = selected.map((item, idx) => {
               const dur = parseInt(item.durationDays, 10);
               const endDate = (!isNaN(dur) && dur > 0) ? addDaysLocal(today, dur - 1) : null;
-              state.medicines.push({
+              return {
                 id: uuid(),
                 parentId: modalState.parentId,
                 name: item.name.trim(),
@@ -6331,10 +6676,31 @@
                 source: 'prescription_scan',
                 endDate,
                 notes: item.isSos ? 'As needed (SOS)' : ''
-              });
+              };
             });
-            saveState(state);
-            const savedCount = selected.length;
+            if (sb && hid) {
+              const dbRows = newMeds.map((m) => ({
+                id: m.id,
+                household_id: hid,
+                parent_id: m.parentId,
+                name: m.name,
+                generic_name: m.genericName,
+                dose: m.dose,
+                times: m.times,
+                food: m.food,
+                color: m.color,
+                shape: m.shape,
+                photo_required: m.photoRequired,
+                stock: m.stock,
+                source: m.source,
+                end_date: m.endDate,
+                notes: m.notes
+              }));
+              const { error } = await sb.from('medicines').insert(dbRows);
+              if (handleSupabaseError('Could not save scanned medicines', error)) return;
+            }
+            state.medicines.push(...newMeds);
+            const savedCount = newMeds.length;
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6471,19 +6837,42 @@
           case 'parent-save': {
             syncParentDraftInputs();
             const d = modalState.draft;
+            const hid = authState.household && authState.household.id;
             if (!d.name.trim()) { showToast('Please enter a name.'); return; }
             d.name = d.name.trim();
             d.nickname = (d.nickname || '').trim() || d.name.split(' ')[0];
-            if (d.id) {
+            const isEdit = !!d.id;
+            if (!d.id) {
+              d.id = uuid();
+              d.lastActiveAt = Date.now();
+            }
+            const dbParent = {
+              id: d.id,
+              household_id: hid,
+              nickname: d.nickname,
+              name: d.name,
+              age: d.age ? parseInt(d.age, 10) : null,
+              conditions: Array.isArray(d.conditions) ? d.conditions : [],
+              language: d.language || 'en',
+              color: d.color || '#1F4D45',
+              doctor_name: d.doctorName || '',
+              doctor_phone: d.doctorPhone || '',
+              phone: d.phone || '',
+              last_active_at: new Date(d.lastActiveAt || Date.now()).toISOString(),
+              inactivity_hours: d.inactivityHours || 12
+            };
+            if (sb && hid) {
+              const { error } = isEdit
+                ? await sb.from('parents').update(dbParent).eq('id', d.id)
+                : await sb.from('parents').insert(dbParent);
+              if (handleSupabaseError('Could not save parent', error)) return;
+            }
+            if (isEdit) {
               const i = state.parents.findIndex((p) => p.id === d.id);
               if (i >= 0) state.parents[i] = { ...state.parents[i], ...d };
             } else {
-              d.id = uuid();
-              d.lastActiveAt = Date.now();
               state.parents.push({ ...d });
             }
-            saveState(state);
-            pushToSupabaseNow();
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6499,17 +6888,30 @@
           }
           case 'parent-delete-exec': {
             const pid = target.getAttribute('data-parent-id');
-            const mediaKeys = [];
-            state.doseLogs.forEach((l) => {
+            const videoPaths = [];
+            const rxPaths = [];
+            (state.doseLogs || []).forEach((l) => {
               if (l.parentId === pid) {
-                if (l.videoKey) mediaKeys.push(l.videoKey);
-                if (l.posterKey) mediaKeys.push(l.posterKey);
+                if (l.videoPath) videoPaths.push(l.videoPath);
+                if (l.thumbPath) videoPaths.push(l.thumbPath);
               }
             });
             (state.prescriptions || []).forEach((rx) => {
-              if (rx.parentId === pid && rx.imageKey) mediaKeys.push(rx.imageKey);
+              if (rx.parentId === pid && rx.imagePath) rxPaths.push(rx.imagePath);
             });
-            await idbDeleteMany(mediaKeys);
+            if (sb && authState.household) {
+              if (videoPaths.length) {
+                const { error: vDelErr } = await sb.storage.from(DOSE_VIDEOS_BUCKET).remove(videoPaths);
+                handleSupabaseError('Could not remove all dose video files', vDelErr, { silent: true });
+              }
+              if (rxPaths.length) {
+                const { error: rDelErr } = await sb.storage.from(RX_BUCKET).remove(rxPaths);
+                handleSupabaseError('Could not remove prescription files', rDelErr, { silent: true });
+              }
+              const { error } = await sb.from('parents').delete().eq('id', pid);
+              if (handleSupabaseError('Could not remove parent profile', error)) return;
+            }
+            await idbQueueDeleteByParent(pid);
             state.parents = state.parents.filter((p) => p.id !== pid);
             state.medicines = state.medicines.filter((m) => m.parentId !== pid);
             state.doseLogs = state.doseLogs.filter((l) => l.parentId !== pid);
@@ -6518,8 +6920,6 @@
             state.prescriptions = (state.prescriptions || []).filter((rx) => rx.parentId !== pid);
             if (selectedFamilyParentId === pid) selectedFamilyParentId = 'all';
             if (state.deviceParentId === pid) state.deviceParentId = state.parents[0] ? state.parents[0].id : null;
-            saveState(state);
-            pushToSupabaseNow();
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6537,18 +6937,36 @@
           }
           case 'contact-save': {
             const c = modalState.draft;
+            const hid = authState.household && authState.household.id;
             c.name = document.getElementById('ct-name').value.trim();
             c.relation = document.getElementById('ct-relation').value.trim() || 'Family';
             c.phone = document.getElementById('ct-phone').value.trim();
             if (!c.name || !c.phone) { showToast('Please enter name and phone.'); return; }
-            if (c.id) {
+            const isEdit = !!c.id;
+            if (!c.id) {
+              c.id = uuid();
+              if (!state.contacts.length) c.primary = true;
+            }
+            const dbContact = {
+              id: c.id,
+              household_id: hid,
+              name: c.name,
+              relation: c.relation,
+              phone: c.phone,
+              is_primary: !!c.primary
+            };
+            if (sb && hid) {
+              const { error } = isEdit
+                ? await sb.from('contacts').update(dbContact).eq('id', c.id)
+                : await sb.from('contacts').insert(dbContact);
+              if (handleSupabaseError('Could not save contact', error)) return;
+            }
+            if (isEdit) {
               const i = state.contacts.findIndex((x) => x.id === c.id);
               if (i >= 0) state.contacts[i] = { ...c };
             } else {
-              c.id = uuid();
               state.contacts.push({ ...c });
             }
-            saveState(state);
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6556,9 +6974,18 @@
           }
           case 'contact-delete': {
             const cid = target.getAttribute('data-contact-id');
+            if (sb && authState.household) {
+              const { error } = await sb.from('contacts').delete().eq('id', cid);
+              if (handleSupabaseError('Could not delete contact', error)) return;
+            }
             state.contacts = state.contacts.filter((c) => c.id !== cid);
-            if (!state.contacts.some((c) => c.primary) && state.contacts.length) state.contacts[0].primary = true;
-            saveState(state);
+            if (!state.contacts.some((c) => c.primary) && state.contacts.length) {
+              state.contacts[0].primary = true;
+              if (sb && authState.household) {
+                const { error } = await sb.from('contacts').update({ is_primary: true }).eq('id', state.contacts[0].id);
+                handleSupabaseError('Could not update primary contact', error, { silent: true });
+              }
+            }
             modalState = null;
             renderOverlay();
             renderApp();
@@ -6566,20 +6993,31 @@
           }
           case 'set-primary-contact': {
             const cid = target.getAttribute('data-contact-id');
+            const hid = authState.household && authState.household.id;
+            if (sb && hid) {
+              const { error: u1 } = await sb.from('contacts').update({ is_primary: false }).eq('household_id', hid).neq('id', cid);
+              if (handleSupabaseError('Could not update primary contact', u1)) return;
+              const { error: u2 } = await sb.from('contacts').update({ is_primary: true }).eq('id', cid);
+              if (handleSupabaseError('Could not set primary contact', u2)) return;
+            }
             state.contacts.forEach((c) => { c.primary = c.id === cid; });
-            saveState(state);
             renderApp();
             break;
           }
           case 'save-freq-times': {
+            const hid = authState.household && authState.household.id;
             const nextMap = {};
             Object.keys(DEFAULT_FREQ_TIMES).forEach((code) => {
               const el = document.getElementById('freq-' + code);
               const vals = (el ? el.value : '').split(',').map((s) => s.trim()).filter((s) => /^\d{2}:\d{2}$/.test(s));
               nextMap[code] = vals.length ? vals : [...DEFAULT_FREQ_TIMES[code]];
             });
+            if (sb && hid) {
+              const { error } = await sb.from('households').update({ freq_times: nextMap }).eq('id', hid);
+              if (handleSupabaseError('Could not save default times', error)) return;
+              if (authState.household) authState.household.freq_times = nextMap;
+            }
             state.settings.freqTimes = nextMap;
-            saveState(state);
             showToast('Default frequency times updated.');
             break;
           }
@@ -6616,10 +7054,15 @@
         await refreshSessionAndRoute('INITIAL');
 
         supaPollTimer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible' && authState.view === 'app') {
-            pullFromSupabase(false);
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible' && authState.view === 'app' && authState.household) {
+            flushVideoUploadQueue();
+            loadHouseholdDataFromSupabase(authState.household.id, 'POLL').then((ok) => {
+              if (ok && authState.view === 'app' && !activeAlarm && !cameraState.active && !fridgePreviewState) {
+                renderApp();
+              }
+            });
           }
-        }, 4500);
+        }, 20000);
       })();
     })();
   </script>
