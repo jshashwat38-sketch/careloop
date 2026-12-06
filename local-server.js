@@ -50,7 +50,9 @@ if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_key_here
   console.warn('[CareLoop] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return 500 { ok:false, error:"AI key not configured on server" }.');
 }
 
-const { getHealth, scanPrescription, find1mg } = require('./api/_gemini');
+const { getHealth } = require('./api/_gemini');
+const scanPrescriptionHandler = require('./api/scan-prescription');
+const find1mgHandler = require('./api/find-1mg');
 const deleteAccountHandler = require('./api/delete-account');
 
 const MIME_TYPES = {
@@ -135,20 +137,21 @@ const server = http.createServer(async (req, res) => {
       reloadEnvFiles();
       let body;
       try { body = await readJsonBody(req); } catch (err) { return sendJson(res, err.statusCode || 400, { ok: false, error: err.message }); }
-      if (pathname === '/api/delete-account') {
-        const resShim = {
-          status(code) {
-            return {
-              json(payload) {
-                sendJson(res, code, payload);
-              }
-            };
-          }
-        };
-        return await deleteAccountHandler({ method: req.method, headers: req.headers, body }, resShim);
-      }
-      const out = pathname === '/api/scan-prescription' ? await scanPrescription(body) : await find1mg(body);
-      return sendJson(res, out.status, out.payload);
+      const resShim = {
+        status(code) {
+          return {
+            json(payload) {
+              sendJson(res, code, payload);
+            }
+          };
+        }
+      };
+      const handlerMap = {
+        '/api/delete-account': deleteAccountHandler,
+        '/api/scan-prescription': scanPrescriptionHandler,
+        '/api/find-1mg': find1mgHandler
+      };
+      return await handlerMap[pathname]({ method: req.method, headers: req.headers, body }, resShim);
     }
     if (req.method === 'GET' || req.method === 'HEAD') {
       return serveStatic(req, res, pathname);

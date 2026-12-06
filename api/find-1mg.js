@@ -1,19 +1,18 @@
 'use strict';
 
-const { parseRequestBody, find1mg } = require('./_gemini');
+const { find1mg } = require('./_gemini');
+const { runSecuredAiEndpoint } = require('./_auth');
 
 module.exports = async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
-  }
-  const parsed = parseRequestBody(req);
-  if (!parsed.ok) {
-    return res.status(parsed.status).json({ ok: false, error: parsed.error });
-  }
-  try {
-    const out = await find1mg(parsed.body);
-    return res.status(out.status).json(out.payload);
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: 'Server error' });
-  }
+  return runSecuredAiEndpoint(req, res, {
+    endpoint: 'find-1mg',
+    validateBody(body) {
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      if (!name) {
+        return { status: 400, payload: { ok: false, error: 'Missing medicine name' } };
+      }
+      return null;
+    },
+    execute: find1mg
+  });
 };

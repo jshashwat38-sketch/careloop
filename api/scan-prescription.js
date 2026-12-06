@@ -1,19 +1,20 @@
 'use strict';
 
-const { parseRequestBody, scanPrescription } = require('./_gemini');
+const { scanPrescription } = require('./_gemini');
+const { runSecuredAiEndpoint } = require('./_auth');
 
 module.exports = async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
-  }
-  const parsed = parseRequestBody(req);
-  if (!parsed.ok) {
-    return res.status(parsed.status).json({ ok: false, error: parsed.error });
-  }
-  try {
-    const out = await scanPrescription(parsed.body);
-    return res.status(out.status).json(out.payload);
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: 'Server error' });
-  }
+  return runSecuredAiEndpoint(req, res, {
+    endpoint: 'scan-prescription',
+    validateBody(body) {
+      const imageBase64 = typeof body?.image_base64 === 'string'
+        ? body.image_base64.replace(/^data:[^;]+;base64,/, '')
+        : '';
+      if (!imageBase64) {
+        return { status: 400, payload: { ok: false, error: 'Missing prescription image' } };
+      }
+      return null;
+    },
+    execute: scanPrescription
+  });
 };

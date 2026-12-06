@@ -395,6 +395,7 @@ async function find1mg(body) {
 }
 
 module.exports = {
+  getGeminiConfig,
   getHealth,
   parseRequestBody,
   scanPrescription,

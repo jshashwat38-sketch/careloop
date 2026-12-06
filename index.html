@@ -3128,6 +3128,14 @@
           }
 
           const hid = authState.household && authState.household.id;
+          const token = await getAuthAccessToken();
+          if (!token) {
+            modalState.step = 'upload';
+            modalState.error = 'Please sign in again to scan prescriptions.';
+            renderOverlay();
+            return;
+          }
+
           const rxId = uuid();
           const rxObjectPath = (hid && parentId) ? `${hid}/${parentId}/${rxId}.jpg` : null;
           let uploadedImagePath = null;
@@ -3136,10 +3144,15 @@
             uploadedImagePath = up.path;
           }
 
-          const resp = await callLocalApi('/api/scan-prescription', {
-            image_base64: base64,
-            mime_type: 'image/jpeg'
-          });
+          const resp = await callLocalApi(
+            '/api/scan-prescription',
+            {
+              household_id: hid || null,
+              image_base64: base64,
+              mime_type: 'image/jpeg'
+            },
+            { Authorization: `Bearer ${token}` }
+          );
 
           if (!resp.ok || !resp.result) {
             modalState.step = 'upload';
@@ -3239,11 +3252,23 @@
         renderOverlay();
 
         try {
-          const resp = await callLocalApi('/api/find-1mg', {
-            name: med.name,
-            generic_name: med.genericName || null,
-            dose: med.dose || ''
-          });
+          const token = await getAuthAccessToken();
+          if (!token) {
+            modalState = null;
+            renderOverlay();
+            showToast('Please sign in again to search 1mg.');
+            return;
+          }
+          const resp = await callLocalApi(
+            '/api/find-1mg',
+            {
+              household_id: (authState.household && authState.household.id) || null,
+              name: med.name,
+              generic_name: med.genericName || null,
+              dose: med.dose || ''
+            },
+            { Authorization: `Bearer ${token}` }
+          );
           if (!resp.ok) {
             modalState = null;
             renderOverlay();
