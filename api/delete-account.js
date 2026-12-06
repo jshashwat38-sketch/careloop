@@ -50,6 +50,12 @@ module.exports = async function handler(req, res) {
   if (!serviceKey) {
     return res.status(500).json({ ok: false, error: 'Account deletion is not configured on the server' });
   }
+  if (serviceKey.startsWith('sb_publishable_')) {
+    return res.status(500).json({
+      ok: false,
+      error: 'SUPABASE_SERVICE_ROLE_KEY is set to a publishable key. Use the Secret key (sb_secret_...) or Legacy service_role key from Supabase Settings -> API Keys.'
+    });
+  }
 
   const parsed = parseRequestBody(req);
   if (!parsed.ok) {
@@ -63,10 +69,24 @@ module.exports = async function handler(req, res) {
 
     const { data: userData, error: userErr } = await admin.auth.getUser(token);
     if (userErr || !userData || !userData.user || !userData.user.id) {
+      const msg = (userErr && userErr.message) || '';
+      if (/bearer token|api key|not allowed/i.test(msg)) {
+        return res.status(500).json({ ok: false, error: 'Server SUPABASE_SERVICE_ROLE_KEY is invalid for admin auth: ' + msg });
+      }
       return res.status(401).json({ ok: false, error: 'Invalid or expired session' });
     }
 
     const userId = userData.user.id;
+    if (parsed.body && parsed.body.preflight === true) {
+      const { error: adminCheckErr } = await admin.auth.admin.getUserById(userId);
+      if (adminCheckErr) {
+        return res.status(500).json({
+          ok: false,
+          error: 'Server SUPABASE_SERVICE_ROLE_KEY lacks admin permission: ' + adminCheckErr.message
+        });
+      }
+      return res.status(200).json({ ok: true, ready: true });
+    }
     const candidateHids = Array.isArray(parsed.body?.deleted_household_ids)
       ? parsed.body.deleted_household_ids.filter((id) => typeof id === 'string' && UUID_RE.test(id))
       : [];

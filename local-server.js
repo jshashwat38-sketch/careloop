@@ -10,7 +10,10 @@ const PORT = 3000;
 const MAX_BODY_BYTES = 4.5 * 1024 * 1024;
 const ROOT_DIR = __dirname;
 
-function loadDotEnv(filePath) {
+const shellEnvKeys = new Set(Object.keys(process.env));
+let fileEnvKeys = new Set();
+
+function loadDotEnv(filePath, overrideFileKeys) {
   try {
     if (!fs.existsSync(filePath)) return;
     const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
@@ -24,13 +27,24 @@ function loadDotEnv(filePath) {
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       }
-      if (!process.env[key]) process.env[key] = val;
+      if (!shellEnvKeys.has(key) && (overrideFileKeys || !process.env[key])) {
+        process.env[key] = val;
+        fileEnvKeys.add(key);
+      }
     }
   } catch (e) {}
 }
 
-loadDotEnv(path.join(ROOT_DIR, '.env'));
-loadDotEnv(path.join(ROOT_DIR, '.env.local'));
+function reloadEnvFiles() {
+  for (const k of fileEnvKeys) {
+    if (!shellEnvKeys.has(k)) delete process.env[k];
+  }
+  fileEnvKeys = new Set();
+  loadDotEnv(path.join(ROOT_DIR, '.env'), true);
+  loadDotEnv(path.join(ROOT_DIR, '.env.local'), true);
+}
+
+reloadEnvFiles();
 
 if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_key_here') {
   console.warn('[CareLoop] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return 500 { ok:false, error:"AI key not configured on server" }.');
@@ -114,9 +128,11 @@ const server = http.createServer(async (req, res) => {
     const pathname = parsedUrl.pathname;
 
     if (req.method === 'GET' && pathname === '/api/health') {
+      reloadEnvFiles();
       return sendJson(res, 200, getHealth());
     }
     if (req.method === 'POST' && (pathname === '/api/scan-prescription' || pathname === '/api/find-1mg' || pathname === '/api/delete-account')) {
+      reloadEnvFiles();
       let body;
       try { body = await readJsonBody(req); } catch (err) { return sendJson(res, err.statusCode || 400, { ok: false, error: err.message }); }
       if (pathname === '/api/delete-account') {

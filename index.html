@@ -5755,7 +5755,12 @@
               authState.error = null;
               authState.view = 'parent-pin';
             } catch (err) {
-              authState.error = (err && err.message) || 'Could not start parent setup. Make sure anonymous sign-ins are enabled.';
+              const rawMsg = (err && err.message) || '';
+              if (/anonymous/i.test(rawMsg)) {
+                authState.error = `${rawMsg}. Enable "Allow anonymous sign-ins" in Supabase Dashboard -> Authentication -> Sign In / Providers.`;
+              } else {
+                authState.error = rawMsg || 'Could not start parent setup. Make sure anonymous sign-ins are enabled.';
+              }
             } finally {
               authState.busy = false;
               renderApp();
@@ -6031,6 +6036,14 @@
             try {
               const token = await getAuthAccessToken();
               if (!token) throw new Error('Your session expired. Please sign in again and retry.');
+              const preRes = await callLocalApi(
+                '/api/delete-account',
+                { preflight: true },
+                { Authorization: `Bearer ${token}` }
+              );
+              if (!preRes || !preRes.ok) {
+                throw new Error((preRes && preRes.error) || 'Account deletion is not configured on the server.');
+              }
               const { data: delRpc, error: rpcErr } = await sb.rpc('delete_my_account_data');
               if (rpcErr) throw rpcErr;
               const deletedHids = (delRpc && Array.isArray(delRpc.deleted_household_ids)) ? delRpc.deleted_household_ids : [];
