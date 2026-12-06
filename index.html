@@ -6268,8 +6268,9 @@
               });
               if (error) throw error;
             } catch (err) {
-              authState.busy = false;
               authState.error = (err && err.message) || 'Could not start Google sign-in.';
+            } finally {
+              authState.busy = false;
               renderApp();
             }
             break;
