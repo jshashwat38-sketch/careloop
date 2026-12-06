@@ -755,6 +755,7 @@
       const SUPABASE_KEY = 'sb_publishable_rH6E5nk9MPn2e2oXJRySKQ_RvWjDj8o';
       const DOSE_VIDEOS_BUCKET = 'dose-videos';
       const RX_BUCKET = 'prescriptions';
+      const VIDEO_CONSENT_POLICY_VERSION = 'dose_video_v1';
       const sb = (window.supabase && typeof window.supabase.createClient === 'function')
         ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
             auth: {
@@ -993,6 +994,7 @@
           vitals: [],
           escalations: [],
           prescriptions: [],
+          consents: [],
           settings: {
             freqTimes: JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
           }
@@ -1216,6 +1218,30 @@
           aiResult: r.ai_result || null,
           createdAt: toEpochMs(r.created_at) || Date.now()
         };
+      }
+
+      function mapConsentFromDb(r) {
+        return {
+          id: r.id,
+          householdId: r.household_id,
+          userId: r.user_id,
+          parentId: r.parent_id || null,
+          consentType: r.consent_type || 'dose_video',
+          policyVersion: r.policy_version || VIDEO_CONSENT_POLICY_VERSION,
+          language: r.language || 'en',
+          acceptedAt: toEpochMs(r.accepted_at) || Date.now()
+        };
+      }
+
+      function hasVideoConsent(parentId) {
+        const uid = authState && authState.user && authState.user.id;
+        if (!uid) return false;
+        return (state.consents || []).some((c) =>
+          c.userId === uid &&
+          c.consentType === 'dose_video' &&
+          c.policyVersion === VIDEO_CONSENT_POLICY_VERSION &&
+          (!parentId || !c.parentId || c.parentId === parentId)
+        );
       }
 
       function dataUrlToBlob(dataUrl) {
@@ -1466,7 +1492,8 @@
             logRes,
             vitRes,
             escRes,
-            rxRes
+            rxRes,
+            conRes
           ] = await Promise.all([
             sb.from('households').select('id, name, pairing_code, pairing_code_expires_at, freq_times').eq('id', hid).single(),
             sb.from('parents').select('*').eq('household_id', hid).order('created_at', { ascending: true }),
@@ -1475,10 +1502,11 @@
             sb.from('dose_logs').select('*').eq('household_id', hid).gte('dose_date', cutoffDate).order('dose_date', { ascending: false }),
             sb.from('vitals').select('*').eq('household_id', hid).gte('recorded_at', vitalsSinceIso).order('recorded_at', { ascending: true }),
             sb.from('escalations').select('*').eq('household_id', hid).order('occurred_at', { ascending: false }).limit(80),
-            sb.from('prescriptions').select('*').eq('household_id', hid).order('created_at', { ascending: false }).limit(50)
+            sb.from('prescriptions').select('*').eq('household_id', hid).order('created_at', { ascending: false }).limit(50),
+            sb.from('consents').select('id, household_id, user_id, parent_id, consent_type, policy_version, language, accepted_at').eq('household_id', hid)
           ]);
 
-          const firstErr = hhRes.error || parRes.error || ctRes.error || medRes.error || logRes.error || vitRes.error || escRes.error || rxRes.error;
+          const firstErr = hhRes.error || parRes.error || ctRes.error || medRes.error || logRes.error || vitRes.error || escRes.error || rxRes.error || conRes.error;
           if (firstErr) {
             handleSupabaseError('Could not load household data', firstErr, { silent: reason === 'POLL' });
             return false;
@@ -1501,6 +1529,7 @@
           state.vitals = (vitRes.data || []).map(mapVitalFromDb);
           state.escalations = (escRes.data || []).map(mapEscalationFromDb);
           state.prescriptions = (rxRes.data || []).map(mapPrescriptionFromDb);
+          state.consents = (conRes.data || []).map(mapConsentFromDb);
           state.settings = {
             freqTimes: (hhRes.data && hhRes.data.freq_times) || JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
           };
@@ -1970,6 +1999,7 @@
         summaryGenerated = false;
         selectedFamilyParentId = 'all';
         modalState = null;
+        consentState = null;
         fridgePreviewState = null;
         stopAlarmAudio();
         if (activeAlarm) closeAlarmOverlay();
@@ -2190,6 +2220,7 @@
       };
       let confirmationState = null;
       let modalState = null;
+      let consentState = null; // null | { open, parentId, lang, busy, error }
       let fridgePreviewState = null; // null | { parentId, lang }
 
       /* =========================================================
@@ -2772,6 +2803,21 @@
 
       async function openLiveCamera() {
         if (!activeAlarm) return;
+        const consentPid = activeAlarm.parentId || state.deviceParentId || null;
+        if (!hasVideoConsent(consentPid)) {
+          stopAlarmAudio();
+          stopCameraStream();
+          cameraState.active = false;
+          consentState = {
+            open: true,
+            parentId: consentPid,
+            lang: getParentLanguage(),
+            busy: false,
+            error: null
+          };
+          renderOverlay();
+          return;
+        }
         stopAlarmAudio();
         cameraState.active = true;
         cameraState.recording = false;
@@ -2830,6 +2876,13 @@
       }
 
       function startVideoRecording() {
+        const consentPid = (activeAlarm && activeAlarm.parentId) || state.deviceParentId || null;
+        if (!hasVideoConsent(consentPid)) {
+          stopCameraStream();
+          cameraState.active = false;
+          openLiveCamera();
+          return;
+        }
         const video = document.getElementById('live-camera-video');
         if (!video || !video.videoWidth || !video.videoHeight || cameraState.recording) return;
         if (typeof MediaRecorder === 'undefined') { cameraState.errorType = 'denied'; renderOverlay(); return; }
@@ -3470,6 +3523,7 @@
                 ${sugarSvg}
               </div>
             </div>
+            <div style="margin-top:20px;padding-top:12px;border-top:1px solid rgba(15,23,42,0.1);font-size:12px;color:#5B6474;">CareLoop is a reminder tool, not medical advice.</div>
           </div>
         `;
 
@@ -3607,6 +3661,11 @@
               <div class="onboarding-actions">
                 <button class="btn-primary-lg" ${authState.busy ? 'disabled' : ''} data-action="onboard-parent">I'm the parent</button>
                 <button class="btn-secondary-lg" ${authState.busy ? 'disabled' : ''} data-action="onboard-family">I'm family</button>
+              </div>
+              <div style="display:flex;justify-content:center;gap:16px;margin-top:18px;font-size:13px;color:var(--ink-secondary);">
+                <a href="/privacy.html" style="color:var(--ink-secondary);text-decoration:underline;text-underline-offset:3px;">Privacy Policy</a>
+                <span>·</span>
+                <a href="/terms.html" style="color:var(--ink-secondary);text-decoration:underline;text-underline-offset:3px;">Terms of Use</a>
               </div>
             </div>
           </main>
@@ -4543,6 +4602,9 @@
                 <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-secondary);">Doctor's Notes</div>
                 <div><div class="notes-line"></div><div class="notes-line"></div><div class="notes-line"></div><div class="notes-line"></div></div>
               </div>
+              <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--divider);font-size:11px;color:var(--ink-secondary);">
+                CareLoop is a reminder tool, not medical advice.
+              </div>
             </article>
           ` : `
             <div style="padding:48px 0;color:var(--ink-secondary);font-size:15px;">
@@ -4708,9 +4770,15 @@
 
           <section class="section-block" style="border-bottom:none;">
             <h2 class="section-label" style="margin-bottom:12px;">Account session & privacy</h2>
-            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:18px;">
               <button class="btn-pill btn-pill-soft" ${authState.busy ? 'disabled' : ''} data-action="family-signout">Sign out</button>
               <button class="btn-pill btn-pill-danger" ${authState.busy ? 'disabled' : ''} data-action="confirm-delete-account">Delete my account</button>
+            </div>
+            <p class="section-muted-note" style="margin:0 0 10px;">CareLoop is a reminder tool, not medical advice.</p>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--ink-secondary);">
+              <a href="/privacy.html" target="_blank" rel="noopener" style="color:var(--accent);font-weight:500;text-decoration:none;">Privacy Policy</a>
+              <span>·</span>
+              <a href="/terms.html" target="_blank" rel="noopener" style="color:var(--accent);font-weight:500;text-decoration:none;">Terms of Use</a>
             </div>
           </section>
         `;
@@ -4992,6 +5060,51 @@
               </div>
               <h2 class="font-display" style="font-size:36px;margin:0 0 8px;">${t('recordedAt')}</h2>
               <p class="tnum" style="font-size:24px;margin:0;opacity:0.9;">${escapeHtml(confirmationState.timeText)}</p>
+            </div>
+          `;
+          return;
+        }
+
+        if (consentState && consentState.open && activeAlarm) {
+          const isHi = consentState.lang === 'hi';
+          root.innerHTML = `
+            <div class="camera-overlay" style="background:var(--bg);color:var(--ink);">
+              <div style="max-width:540px;width:100%;height:100%;margin:0 auto;padding:24px 22px 32px;display:flex;flex-direction:column;justify-content:space-between;overflow-y:auto;">
+                <div>
+                  <div class="parent-topbar" style="margin-bottom:24px;">
+                    <button type="button" class="parent-back-row" data-action="consent-decline">${iconSvg('chevron-left', 22)}<span>${t('cancel')}</span></button>
+                    <div class="lang-toggle" role="group" aria-label="Language">
+                      <button type="button" class="lang-btn ${!isHi ? 'active' : ''}" data-action="consent-set-lang" data-lang="en">English</button>
+                      <button type="button" class="lang-btn ${isHi ? 'active' : ''}" data-action="consent-set-lang" data-lang="hi">हिंदी</button>
+                    </div>
+                  </div>
+
+                  <p class="hero-eyebrow" style="margin-bottom:10px;">${isHi ? 'वीडियो सहमति' : 'Video consent'}</p>
+                  <h2 class="font-display" style="font-size:32px;line-height:1.18;font-weight:400;margin:0 0 18px;">
+                    ${isHi ? 'दवा लेने का छोटा वीडियो केवल आपके परिवार के साथ साझा किया जाता है' : 'A short video of each dose is shared only with your family'}
+                  </h2>
+
+                  ${consentState.error ? `<div class="auth-error" style="font-size:15px;">${escapeHtml(consentState.error)}</div>` : ''}
+
+                  <div style="background:var(--surface);border:1px solid var(--divider);border-radius:16px;padding:18px 20px;margin-bottom:14px;">
+                    <p style="font-size:16px;line-height:1.55;margin:0 0 12px;color:var(--ink);">
+                      When you tap to record, CareLoop captures a short video (up to 6 seconds) of this medicine dose. It stays private and is shared only with your CareLoop family household.
+                    </p>
+                    <p style="font-size:16px;line-height:1.6;margin:0;color:var(--ink-secondary);padding-top:12px;border-top:1px solid var(--divider);">
+                      जब आप रिकॉर्ड करते हैं, तो केयरलूप इस दवा की खुराक का एक छोटा वीडियो (6 सेकंड तक) रिकॉर्ड करता है। यह पूरी तरह निजी रहता है और केवल आपके जुड़े हुए परिवार को ही दिखाई देता है।
+                    </p>
+                  </div>
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:12px;padding-top:16px;">
+                  <button type="button" class="btn-primary-lg" ${consentState.busy ? 'disabled' : ''} data-action="consent-agree">
+                    ${consentState.busy ? (isHi ? 'सहेज रहे हैं…' : 'Saving…') : (isHi ? 'मैं सहमत हूँ (I agree)' : 'I agree · मैं सहमत हूँ')}
+                  </button>
+                  <button type="button" class="btn-secondary-lg" ${consentState.busy ? 'disabled' : ''} data-action="consent-decline">
+                    ${isHi ? 'अभी नहीं' : 'Not now'}
+                  </button>
+                </div>
+              </div>
             </div>
           `;
           return;
@@ -6552,6 +6665,72 @@
           case 'camera-confirm': confirmLiveVideo(); break;
           case 'camera-retry': openLiveCamera(); break;
           case 'camera-fallback-took': resolveDoseDirect('taken_no_video'); break;
+          case 'consent-set-lang':
+            if (consentState) {
+              const lang = saveLanguagePreference(target.getAttribute('data-lang'));
+              consentState.lang = lang;
+              state.language = lang;
+              if (state.deviceParentId) {
+                const p = getParentById(state.deviceParentId);
+                if (p && p.id === state.deviceParentId) p.language = lang;
+              }
+              renderOverlay();
+            }
+            break;
+          case 'consent-decline':
+            consentState = null;
+            renderOverlay();
+            break;
+          case 'consent-agree': {
+            if (!consentState || consentState.busy || !sb || !authState.household || !authState.user) return;
+            consentState.busy = true;
+            consentState.error = null;
+            renderOverlay();
+            const hid = authState.household.id;
+            const uid = authState.user.id;
+            const pid = consentState.parentId || null;
+            const chosenLang = consentState.lang === 'hi' ? 'hi' : 'en';
+            const acceptedAtIso = new Date().toISOString();
+            const consentId = uuid();
+            try {
+              const { error } = await sb.from('consents').insert({
+                id: consentId,
+                household_id: hid,
+                user_id: uid,
+                parent_id: pid,
+                consent_type: 'dose_video',
+                policy_version: VIDEO_CONSENT_POLICY_VERSION,
+                language: chosenLang,
+                accepted_at: acceptedAtIso
+              });
+              if (error && error.code !== '23505') {
+                throw error;
+              }
+              state.consents = state.consents || [];
+              if (!hasVideoConsent(pid)) {
+                state.consents.push({
+                  id: consentId,
+                  householdId: hid,
+                  userId: uid,
+                  parentId: pid,
+                  consentType: 'dose_video',
+                  policyVersion: VIDEO_CONSENT_POLICY_VERSION,
+                  language: chosenLang,
+                  acceptedAt: Date.now()
+                });
+              }
+              consentState = null;
+              await openLiveCamera();
+            } catch (err) {
+              if (consentState) {
+                consentState.busy = false;
+                consentState.error = (err && err.message) || 'Could not save your consent. Please check your connection and try again.';
+                renderOverlay();
+              }
+              handleSupabaseError('Could not save video consent', err);
+            }
+            break;
+          }
           case 'dismiss-incoming-banner': incomingVideoBanner = null; renderApp(); break;
 
           /* Family Tabs */

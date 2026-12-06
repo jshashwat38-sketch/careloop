@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — CareLoop</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F6F5F1;
+      --surface: #FFFFFF;
+      --ink: #0B1220;
+      --ink-secondary: #5B6474;
+      --accent: #1F4D45;
+      --accent-soft: #E5ECE9;
+      --divider: rgba(15, 23, 42, 0.10);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      line-height: 1.65;
+      padding: 28px 20px 64px;
+    }
+    .wrap {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 26px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .back-link {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--accent);
+      text-decoration: none;
+      padding: 8px 14px;
+      border-radius: 9999px;
+      background: var(--accent-soft);
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--divider);
+      border-radius: 20px;
+      padding: 32px 28px;
+    }
+    h1 {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 32px;
+      font-weight: 400;
+      margin: 0 0 8px;
+      line-height: 1.2;
+    }
+    .updated {
+      font-size: 13px;
+      color: var(--ink-secondary);
+      margin: 0 0 28px;
+    }
+    h2 {
+      font-size: 16px;
+      font-weight: 600;
+      margin: 26px 0 8px;
+      color: var(--ink);
+    }
+    p, li {
+      font-size: 15px;
+      color: var(--ink-secondary);
+      margin: 0 0 12px;
+    }
+    ul {
+      margin: 6px 0 14px;
+      padding-left: 20px;
+    }
+    .notice {
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 14px 16px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      margin-top: 24px;
+    }
+    a { color: var(--accent); }
+    .footer-links {
+      margin-top: 24px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <a class="brand" href="/">CareLoop</a>
+      <a class="back-link" href="/">Back to CareLoop</a>
+    </div>
+
+    <main class="card">
+      <h1>Privacy Policy</h1>
+      <p class="updated">Simple, plain-language summary · Policy version dose_video_v1</p>
+
+      <h2>What we collect</h2>
+      <ul>
+        <li><strong>Account details:</strong> Name and email address for family member accounts (or Google account identifier if you choose Continue with Google). Parent phones use an email-free device session paired with a 6-digit household code.</li>
+        <li><strong>Health &amp; schedule information you enter:</strong> Parent names, nicknames, ages, optional health conditions, emergency contact names and phone numbers, medicines, schedules, stock counts, dose status logs, and blood pressure / blood sugar readings.</li>
+        <li><strong>Dose videos &amp; prescription photos:</strong> Short dose verification videos (up to 6 seconds) and thumbnails recorded with explicit consent on the parent phone, plus prescription images uploaded by family members for scanning.</li>
+      </ul>
+
+      <h2>Who sees your data</h2>
+      <p><strong>Only your household.</strong> Every database table is protected by Row Level Security so signed-in members can access records strictly for the household they belong to. Dose videos and prescription photos are stored in private storage buckets and played through temporary signed links created only for household members.</p>
+      <p>CareLoop does not sell your data or share it with advertisers. When you scan a prescription or ask AI to help find a medicine on 1mg, only that request is sent over HTTPS to process the extraction you requested.</p>
+
+      <h2>Parent video consent</h2>
+      <p>CareLoop asks the parent phone for explicit consent (in English and Hindi) before recording the first dose video, and stores that acceptance in our <code>consents</code> table. No video is recorded without consent.</p>
+
+      <h2>How to delete your data</h2>
+      <p>Open <strong>Settings → Delete my account</strong> in CareLoop at any time. If other family members still belong to the household, your account is removed while keeping the household active for them. If you are the last family member, deleting your account permanently removes the household, parent profiles, medicines, dose history, vitals, alerts, prescriptions, saved videos, and your login account.</p>
+
+      <h2>Contact us</h2>
+      <p>Questions or privacy requests: <a href="mailto:support@careloop.app">support@careloop.app</a></p>
+
+      <div class="notice">CareLoop is a reminder tool, not medical advice.</div>
+
+      <div class="footer-links">
+        <a href="/terms.html">Terms of Use</a>
+        <a href="/">Open CareLoop</a>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
