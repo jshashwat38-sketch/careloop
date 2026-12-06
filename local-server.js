@@ -47,7 +47,7 @@ function reloadEnvFiles() {
 reloadEnvFiles();
 
 if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_key_here') {
-  console.warn('[CareLoop] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return 500 { ok:false, error:"AI key not configured on server" }.');
+  console.warn('[Hearth] GEMINI_API_KEY is not set in .env. AI endpoints (/api/scan-prescription, /api/find-1mg) will return 500 { ok:false, error:"AI key not configured on server" }.');
 }
 
 const { getHealth } = require('./api/_gemini');
@@ -163,5 +163,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`CareLoop running at http://localhost:${PORT}`);
+  console.log(`Hearth running at http://localhost:${PORT}`);
 });

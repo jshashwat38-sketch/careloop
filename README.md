@@ -1,4 +1,4 @@
-# CareLoop
+# Hearth
 
 Medication and vitals bridge for aging parents in India.
 Tagline: "We don't lock the phone. We loop the family in."

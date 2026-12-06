@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>CareLoop</title>
+  <title>Hearth</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
@@ -1064,7 +1064,7 @@
       function handleSupabaseError(contextMsg, error, opts) {
         if (!error) return false;
         const raw = (error && error.message) || 'Please try again.';
-        console.warn('[CareLoop Supabase]', contextMsg, error);
+        console.warn('[Hearth Supabase]', contextMsg, error);
         if (/fetch|network|timeout|offline/i.test(raw)) {
           cloudSyncStatus = 'offline';
           updateSyncBadgeDOM();
@@ -1754,7 +1754,7 @@
           rangeHigh: 'High',
           callWho: 'Who would you like to call?',
           enterFamilyCode: 'Enter family code',
-          enterFamilyCodeSub: 'Ask your family for the 6-digit code shown in CareLoop.',
+          enterFamilyCodeSub: 'Ask your family for the 6-digit code shown in Hearth.',
           clearKey: 'Clear',
           connectBtn: 'Connect',
           connectingBtn: 'Connecting…',
@@ -1835,7 +1835,7 @@
           rangeHigh: 'उच्च',
           callWho: 'आप किसे कॉल करना चाहेंगे?',
           enterFamilyCode: 'परिवार का कोड दर्ज करें',
-          enterFamilyCodeSub: 'केयरलूप में परिवार द्वारा दिखाया गया 6 अंकों का कोड दर्ज करें।',
+          enterFamilyCodeSub: 'हर्थ में परिवार द्वारा दिखाया गया 6 अंकों का कोड दर्ज करें।',
           clearKey: 'साफ़ करें',
           connectBtn: 'जोड़ें',
           connectingBtn: 'जोड़ रहे हैं…',
@@ -2908,7 +2908,7 @@
           if (!cameraState.recording) return;
           ctx.drawImage(video, 0, 0, w, h);
           const nowTs = Date.now();
-          const stamp = `CareLoop · ${formatWatermarkDate(nowTs)} · ${formatTimestamp12(nowTs)} · ${stampText}`;
+          const stamp = `Hearth · ${formatWatermarkDate(nowTs)} · ${formatTimestamp12(nowTs)} · ${stampText}`;
           const barH = Math.max(28, Math.round(h * 0.08));
           ctx.fillStyle = 'rgba(11, 18, 32, 0.72)';
           ctx.fillRect(0, h - barH, w, barH);
@@ -3154,7 +3154,7 @@
         }
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('application/json')) {
-          throw new Error('Start CareLoop locally with: node local-server.js');
+          throw new Error('Start Hearth locally with: node local-server.js');
         }
         const json = await res.json();
         if (res.status === 413) {
@@ -3473,7 +3473,7 @@
           <div style="max-width:780px;margin:0 auto;background:#FFFFFF;padding:32px;border-radius:20px;color:#0B1220;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;line-height:1.5;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid rgba(15,23,42,0.14);padding-bottom:14px;margin-bottom:18px;gap:12px;flex-wrap:wrap;">
               <div>
-                <div style="font-family:Georgia,serif;font-size:26px;">CareLoop</div>
+                <div style="font-family:Georgia,serif;font-size:26px;">Hearth</div>
                 <div style="font-size:13px;color:#5B6474;">Read-only Clinical Summary</div>
               </div>
               <div style="text-align:right;font-size:13px;color:#5B6474;">
@@ -3523,12 +3523,12 @@
                 ${sugarSvg}
               </div>
             </div>
-            <div style="margin-top:20px;padding-top:12px;border-top:1px solid rgba(15,23,42,0.1);font-size:12px;color:#5B6474;">CareLoop is a reminder tool, not medical advice.</div>
+            <div style="margin-top:20px;padding-top:12px;border-top:1px solid rgba(15,23,42,0.1);font-size:12px;color:#5B6474;">Hearth is a reminder tool, not medical advice.</div>
           </div>
         `;
 
         if (!isStandaloneFile) return innerBody;
-        return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>CareLoop Summary - ${escapeHtml(m.parent.name)}</title></head><body style="margin:0;padding:16px;background:#F6F5F1;">${innerBody}</body></html>`;
+        return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>Hearth Summary - ${escapeHtml(m.parent.name)}</title></head><body style="margin:0;padding:16px;background:#F6F5F1;">${innerBody}</body></html>`;
       }
 
       async function buildCompressedDoctorUrl(m) {
@@ -3598,7 +3598,7 @@
         if (doctorLinkView.expired) {
           return `
             <main class="onboarding-shell" style="justify-content:center;text-align:center;">
-              <h1 class="font-display" style="font-size:32px;margin:0 0 12px;">CareLoop</h1>
+              <h1 class="font-display" style="font-size:32px;margin:0 0 12px;">Hearth</h1>
               <p style="font-size:18px;color:var(--ink-secondary);">${escapeHtml(doctorLinkView.message || 'This summary has expired')}</p>
             </main>
           `;
@@ -3643,7 +3643,7 @@
       function renderLoadingScreen() {
         return `
           <main class="auth-shell" style="text-align:center;">
-            <h1 class="onboarding-wordmark" style="font-size:40px;margin-bottom:8px;">CareLoop</h1>
+            <h1 class="onboarding-wordmark" style="font-size:40px;margin-bottom:8px;">Hearth</h1>
             <p class="auth-sub" style="margin:0;">Loading your family space…</p>
           </main>
         `;
@@ -3653,7 +3653,7 @@
         return `
           <main class="onboarding-shell">
             <div class="onboarding-brand">
-              <h1 class="onboarding-wordmark">CareLoop</h1>
+              <h1 class="onboarding-wordmark">Hearth</h1>
               <p class="onboarding-tagline">We don't lock the phone. We loop the family in.</p>
             </div>
             <div>
@@ -3681,7 +3681,7 @@
             </div>
             <div class="auth-card">
               <h1 class="auth-title">${isSignup ? 'Create family account' : 'Family sign in'}</h1>
-              <p class="auth-sub">${isSignup ? 'Start a CareLoop household for your parents.' : 'Sign in to view daily adherence, vitals, and videos.'}</p>
+              <p class="auth-sub">${isSignup ? 'Start a Hearth household for your parents.' : 'Sign in to view daily adherence, vitals, and videos.'}</p>
 
               <div class="segmented" style="margin-bottom:20px;">
                 <button type="button" class="segmented-btn ${!isSignup ? 'active' : ''}" data-action="auth-set-tab" data-tab="signin">Sign in</button>
@@ -3764,7 +3764,7 @@
           <main class="auth-shell">
             <div class="auth-card">
               <h1 class="auth-title">Set a new password</h1>
-              <p class="auth-sub">Choose a new password for your CareLoop family account.</p>
+              <p class="auth-sub">Choose a new password for your Hearth family account.</p>
               ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
               <form id="auth-reset-form" novalidate>
                 <div class="field"><label class="field-label" for="reset-pass-1">New password (min 6 characters)</label><input class="input" id="reset-pass-1" type="password" autocomplete="new-password" minlength="6" required /></div>
@@ -3825,7 +3825,7 @@
             <div class="auth-card" style="text-align:center;">
               <p class="hero-eyebrow" style="margin-bottom:10px;">Household ready</p>
               <h1 class="auth-title" style="font-size:30px;">Enter this code on your parent's phone</h1>
-              <p class="auth-sub" style="margin-bottom:4px;">On your parent's phone, open CareLoop and tap "I'm the parent".</p>
+              <p class="auth-sub" style="margin-bottom:4px;">On your parent's phone, open Hearth and tap "I'm the parent".</p>
 
               <div class="pairing-code-box">
                 <div class="pairing-code-digits tnum">${escapeHtml(formatPairingCode(code))}</div>
@@ -3888,7 +3888,7 @@
           <main class="auth-shell">
             <div class="auth-card">
               <h1 class="auth-title">Connection issue</h1>
-              <p class="auth-sub">${escapeHtml(authState.error || 'Could not load your CareLoop account right now.')}</p>
+              <p class="auth-sub">${escapeHtml(authState.error || 'Could not load your Hearth account right now.')}</p>
               <div style="display:flex;flex-direction:column;gap:10px;">
                 <button type="button" class="btn-primary-lg" style="min-height:54px;font-size:16px;" data-action="retry-auth-route">Try again</button>
                 <button type="button" class="btn-secondary-lg" style="min-height:52px;font-size:15px;" data-action="family-signout">Sign out</button>
@@ -3903,7 +3903,7 @@
           <main class="onboarding-shell">
             <div class="onboarding-brand">
               <h1 class="onboarding-wordmark" style="font-size:38px;">${t('whoUsesPhone')}</h1>
-              <p class="onboarding-tagline">CareLoop adjusts reminders and vitals for this device.</p>
+              <p class="onboarding-tagline">Hearth adjusts reminders and vitals for this device.</p>
             </div>
             <div class="onboarding-actions">
               ${state.parents.map((p) => `
@@ -4264,7 +4264,7 @@
 
       function renderFamilyToday() {
         if (!state.parents.length) {
-          return renderFamilyNoParentsOnboarding('CareLoop', 'Add a parent to start tracking medicines and vitals');
+          return renderFamilyNoParentsOnboarding('Hearth', 'Add a parent to start tracking medicines and vitals');
         }
         const filterId = selectedFamilyParentId;
         const activeParent = filterId === 'all' ? null : getParentById(filterId);
@@ -4554,7 +4554,7 @@
             <article class="a4-document" id="a4-summary">
               <div class="a4-header">
                 <div>
-                  <div class="font-display" style="font-size:24px;line-height:1.1;">CareLoop</div>
+                  <div class="font-display" style="font-size:24px;line-height:1.1;">Hearth</div>
                   <div style="font-size:12px;color:var(--ink-secondary);margin-top:4px;">Medication & Vitals Clinical Summary</div>
                 </div>
                 <div style="text-align:right;font-size:12px;color:var(--ink-secondary);">
@@ -4603,7 +4603,7 @@
                 <div><div class="notes-line"></div><div class="notes-line"></div><div class="notes-line"></div><div class="notes-line"></div></div>
               </div>
               <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--divider);font-size:11px;color:var(--ink-secondary);">
-                CareLoop is a reminder tool, not medical advice.
+                Hearth is a reminder tool, not medical advice.
               </div>
             </article>
           ` : `
@@ -4633,7 +4633,7 @@
           <header class="family-header">
             <div>
               <h1 class="family-title">Settings</h1>
-              <p class="family-subtitle">${escapeHtml(hh.name || 'CareLoop Household')} · account, pairing & schedule</p>
+              <p class="family-subtitle">${escapeHtml(hh.name || 'Hearth Household')} · account, pairing & schedule</p>
             </div>
           </header>
 
@@ -4774,7 +4774,7 @@
               <button class="btn-pill btn-pill-soft" ${authState.busy ? 'disabled' : ''} data-action="family-signout">Sign out</button>
               <button class="btn-pill btn-pill-danger" ${authState.busy ? 'disabled' : ''} data-action="confirm-delete-account">Delete my account</button>
             </div>
-            <p class="section-muted-note" style="margin:0 0 10px;">CareLoop is a reminder tool, not medical advice.</p>
+            <p class="section-muted-note" style="margin:0 0 10px;">Hearth is a reminder tool, not medical advice.</p>
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--ink-secondary);">
               <a href="/privacy.html" target="_blank" rel="noopener" style="color:var(--accent);font-weight:500;text-decoration:none;">Privacy Policy</a>
               <span>·</span>
@@ -4803,7 +4803,7 @@
           <div class="family-shell">
             <aside class="family-sidebar no-print">
               <div>
-                <div class="sidebar-brand">CareLoop</div>
+                <div class="sidebar-brand">Hearth</div>
                 <div class="sidebar-sub">Family dashboard</div>
                 <nav class="sidebar-nav">
                   ${tabs.map((tb) => `<button class="sidebar-btn ${familyTab === tb.id ? 'active' : ''}" data-action="set-family-tab" data-tab="${tb.id}">${iconSvg(tb.icon, 18)}<span>${tb.label}</span></button>`).join('')}
@@ -5088,10 +5088,10 @@
 
                   <div style="background:var(--surface);border:1px solid var(--divider);border-radius:16px;padding:18px 20px;margin-bottom:14px;">
                     <p style="font-size:16px;line-height:1.55;margin:0 0 12px;color:var(--ink);">
-                      When you tap to record, CareLoop captures a short video (up to 6 seconds) of this medicine dose. It stays private and is shared only with your CareLoop family household.
+                      When you tap to record, Hearth captures a short video (up to 6 seconds) of this medicine dose. It stays private and is shared only with your Hearth family household.
                     </p>
                     <p style="font-size:16px;line-height:1.6;margin:0;color:var(--ink-secondary);padding-top:12px;border-top:1px solid var(--divider);">
-                      जब आप रिकॉर्ड करते हैं, तो केयरलूप इस दवा की खुराक का एक छोटा वीडियो (6 सेकंड तक) रिकॉर्ड करता है। यह पूरी तरह निजी रहता है और केवल आपके जुड़े हुए परिवार को ही दिखाई देता है।
+                      जब आप रिकॉर्ड करते हैं, तो हर्थ इस दवा की खुराक का एक छोटा वीडियो (6 सेकंड तक) रिकॉर्ड करता है। यह पूरी तरह निजी रहता है और केवल आपके जुड़े हुए परिवार को ही दिखाई देता है।
                     </p>
                   </div>
                 </div>
@@ -5541,7 +5541,7 @@
                   <button class="btn-primary-lg" data-action="share-whatsapp">Share on WhatsApp</button>
                   ${!isLocal && canCompress ? `<button class="btn-secondary-lg" data-action="share-copy-link">Copy doctor link</button>` : ''}
                 </div>
-                ${isLocal ? `<p class="section-muted-note" style="margin-top:14px;text-align:center;">Doctor links work after you host CareLoop online. Use the file or PDF for now.</p>` : ''}
+                ${isLocal ? `<p class="section-muted-note" style="margin-top:14px;text-align:center;">Doctor links work after you host Hearth online. Use the file or PDF for now.</p>` : ''}
               </div>
             </div>
           `;
@@ -5646,7 +5646,7 @@
                 <div class="sheet-header"><h2 class="sheet-title">Delete my account?</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
                 <p style="font-size:15px;color:var(--ink-secondary);margin:0 0 12px;">
                   ${otherFamilyCount > 0
-                    ? 'Your CareLoop account will be permanently deleted. Other family members in this household will keep access.'
+                    ? 'Your Hearth account will be permanently deleted. Other family members in this household will keep access.'
                     : 'You are the only family member. Deleting your account permanently deletes your household, parent profiles, medicines, dose history, vitals, prescriptions, and saved videos.'}
                 </p>
                 ${modalState.error ? `<div class="auth-error">${escapeHtml(modalState.error)}</div>` : ''}
@@ -6951,7 +6951,7 @@
           case 'share-html-file': {
             const m = computeSummaryMetrics(modalState.parentId, modalState.days);
             const htmlDoc = buildDoctorReportHtml(m, true);
-            const fname = `CareLoop_${m.parent.name.replace(/[^a-z0-9]+/gi, '_')}_${todayLocal()}.html`;
+            const fname = `Hearth_${m.parent.name.replace(/[^a-z0-9]+/gi, '_')}_${todayLocal()}.html`;
             const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -6964,12 +6964,12 @@
           case 'share-whatsapp': {
             const m = computeSummaryMetrics(modalState.parentId, modalState.days);
             const htmlDoc = buildDoctorReportHtml(m, true);
-            const fname = `CareLoop_${m.parent.name.replace(/[^a-z0-9]+/gi, '_')}_${todayLocal()}.html`;
+            const fname = `Hearth_${m.parent.name.replace(/[^a-z0-9]+/gi, '_')}_${todayLocal()}.html`;
             const file = new File([htmlDoc], fname, { type: 'text/html' });
-            const msgText = `CareLoop ${m.days}-day clinical summary for ${m.parent.name} (${m.startStr}–${m.endStr}).`;
+            const msgText = `Hearth ${m.days}-day clinical summary for ${m.parent.name} (${m.startStr}–${m.endStr}).`;
             if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
               try {
-                await navigator.share({ files: [file], title: `CareLoop Summary - ${m.parent.name}`, text: msgText });
+                await navigator.share({ files: [file], title: `Hearth Summary - ${m.parent.name}`, text: msgText });
               } catch (err) {}
             } else {
               const url = URL.createObjectURL(file);
