@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style id="dynamic-page-style">@page { size: A4 portrait; margin: 14mm; }</style>
   <style>
     :root {
@@ -133,6 +134,143 @@
     .btn-primary-lg { background: var(--accent); color: #FFFFFF; }
     .btn-secondary-lg { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-soft); }
     .btn-primary-lg:active, .btn-secondary-lg:active { transform: scale(0.985); }
+    .btn-primary-lg:disabled, .btn-secondary-lg:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+    /* Auth, Pairing & Number Pad */
+    .auth-shell {
+      min-height: 100vh;
+      min-height: 100dvh;
+      max-width: 440px;
+      margin: 0 auto;
+      padding: calc(28px + var(--safe-top)) 24px calc(36px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      animation: fadeUp 260ms var(--ease);
+    }
+    .auth-card {
+      background: var(--surface);
+      border-radius: var(--radius-surface);
+      padding: 28px 24px;
+      box-shadow: var(--shadow-soft);
+    }
+    .auth-title {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 32px;
+      font-weight: 400;
+      line-height: 1.12;
+      margin: 0 0 8px;
+    }
+    .auth-sub { font-size: 14px; color: var(--ink-secondary); margin: 0 0 20px; }
+    .auth-error {
+      background: var(--danger-soft);
+      color: var(--danger);
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    .auth-notice {
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    .auth-divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 18px 0;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+    .auth-divider::before, .auth-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--divider);
+    }
+    .google-btn {
+      width: 100%;
+      min-height: 52px;
+      padding: 12px 18px;
+      border-radius: var(--radius-pill);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+    .pairing-code-box {
+      background: var(--bg);
+      border-radius: 20px;
+      padding: 24px 16px;
+      text-align: center;
+      margin: 18px 0;
+    }
+    .pairing-code-digits {
+      font-family: 'Fraunces', Georgia, serif;
+      font-size: 46px;
+      font-weight: 400;
+      letter-spacing: 0.14em;
+      line-height: 1.1;
+      color: var(--ink);
+    }
+    .numpad-slots {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+      margin: 18px 0 22px;
+    }
+    .numpad-slot {
+      height: 58px;
+      border-radius: 16px;
+      background: var(--surface);
+      box-shadow: var(--shadow-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 500;
+      color: var(--ink);
+    }
+    .numpad-slot.filled {
+      box-shadow: inset 0 0 0 2px var(--accent);
+      color: var(--accent);
+    }
+    .numpad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .numpad-key {
+      height: 62px;
+      border-radius: 18px;
+      background: var(--surface);
+      box-shadow: var(--shadow-soft);
+      font-size: 24px;
+      font-weight: 500;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      touch-action: manipulation;
+      transition: transform 120ms var(--ease);
+    }
+    .numpad-key:active { transform: scale(0.96); }
+    .numpad-key-muted {
+      font-size: 16px;
+      color: var(--ink-secondary);
+      background: rgba(15, 23, 42, 0.05);
+      box-shadow: none;
+    }
 
     /* Parent Shell */
     .parent-shell {
@@ -610,6 +748,7 @@
          1. CONSTANTS, DATE HELPERS & INDEXEDDB MEDIA STORE
       ========================================================= */
       const STORAGE_KEY = 'careloop_data';
+      const LANG_STORAGE_KEY = 'careloop_lang';
       const DATA_VERSION = 3;
       const IDB_NAME = 'careloop_media';
       const IDB_STORE = 'media';
@@ -617,6 +756,16 @@
       const SUPABASE_URL = 'https://kvwrwbdfuiltikxfkzqi.supabase.co';
       const SUPABASE_KEY = 'sb_publishable_rH6E5nk9MPn2e2oXJRySKQ_RvWjDj8o';
       const SUPABASE_BUCKET = 'careloop-media';
+      const sb = (window.supabase && typeof window.supabase.createClient === 'function')
+        ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+            auth: {
+              persistSession: true,
+              autoRefreshToken: true,
+              detectSessionInUrl: true
+            }
+          })
+        : null;
+      if (sb) window.sb = sb;
       const PARENT_COLORS = ['#1F4D45', '#8A5A44', '#3D5A80', '#6B5B7B', '#5A6F52', '#8C6D46'];
       const PILL_SWATCHES = ['#F3F2EE', '#D8E5DF', '#EBD4D8', '#EAE0CC', '#D8E2EC', '#E3DFEC'];
       const DEFAULT_FREQ_TIMES = {
@@ -993,12 +1142,26 @@
       let pendingMigrationMessage = null;
       let pendingInlineMediaMigration = false;
 
-      function loadState() {
+      function getSavedLanguage() {
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const l = localStorage.getItem(LANG_STORAGE_KEY);
+          if (l === 'hi' || l === 'en') return l;
+        } catch (e) {}
+        return 'en';
+      }
+
+      function getStateStorageKey(householdId) {
+        const hid = householdId || (typeof authState !== 'undefined' && authState.household && authState.household.id);
+        return hid ? `careloop_hh_${hid}` : STORAGE_KEY;
+      }
+
+      function loadState(householdId) {
+        try {
+          const key = getStateStorageKey(householdId);
+          const raw = localStorage.getItem(key);
           if (!raw) {
             const empty = createEmptyState();
-            saveState(empty, true, true);
+            empty.language = getSavedLanguage();
             return empty;
           }
           const parsed = JSON.parse(raw);
@@ -1008,7 +1171,7 @@
           if (parsed.dataVersion !== DATA_VERSION) {
             try {
               const migrated = migrateToV3(parsed);
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+              localStorage.setItem(key, JSON.stringify(migrated));
               if (migrated.doseLogs.some((l) => l.video || l.videoPoster || l.photo)) {
                 pendingInlineMediaMigration = true;
               }
@@ -1024,9 +1187,7 @@
           return parsed;
         } catch (err) {
           const empty = createEmptyState();
-          try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(empty));
-          } catch (e) {}
+          empty.language = getSavedLanguage();
           return empty;
         }
       }
@@ -1034,9 +1195,14 @@
       function saveState(nextState, skipBroadcast, skipCloud) {
         if (!skipCloud) nextState.updatedAt = Date.now();
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+          if (nextState.language) {
+            try { localStorage.setItem(LANG_STORAGE_KEY, nextState.language); } catch (e) {}
+          }
+          const hid = typeof authState !== 'undefined' && authState.household && authState.household.id;
+          if (!hid) return true;
+          localStorage.setItem(getStateStorageKey(hid), JSON.stringify(nextState));
           if (!skipBroadcast && syncChannel) {
-            try { syncChannel.postMessage({ type: 'STATE_UPDATED', sentAt: Date.now() }); } catch (e) {}
+            try { syncChannel.postMessage({ type: 'STATE_UPDATED', householdId: hid, sentAt: Date.now() }); } catch (e) {}
           }
           if (!skipCloud && typeof scheduleSupabasePush === 'function') {
             scheduleSupabasePush();
@@ -1061,19 +1227,26 @@
       let supaPollTimer = null;
 
       function getFamilyCode() {
-        try {
-          const p = new URLSearchParams(window.location.search || '');
-          const c = (p.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-          if (c) return c;
-        } catch (e) {}
-        if (state && state.familyCode) return state.familyCode;
-        const generated = randomFamilyCode();
-        if (state) state.familyCode = generated;
-        return generated;
+        if (typeof authState !== 'undefined' && authState.household && authState.household.id) {
+          return authState.household.id;
+        }
+        return '';
       }
 
-      function normalizeFamilyCode(raw) {
-        return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || randomFamilyCode();
+      function formatPairingCode(code) {
+        const clean = String(code || '').replace(/\D/g, '');
+        if (clean.length === 6) return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+        return clean || '------';
+      }
+
+      async function getAuthAccessToken() {
+        if (!sb) return '';
+        try {
+          const { data } = await sb.auth.getSession();
+          return (data && data.session && data.session.access_token) || '';
+        } catch (e) {
+          return '';
+        }
       }
 
       function randomFamilyCode() {
@@ -1086,17 +1259,18 @@
       function updateSyncBadgeDOM() {
         const el = document.getElementById('supa-sync-status');
         if (!el) return;
-        if (cloudSyncStatus === 'synced') el.textContent = 'Synced · ' + getFamilyCode();
-        else if (cloudSyncStatus === 'offline') el.textContent = 'Offline · local mode';
+        if (cloudSyncStatus === 'synced') el.textContent = 'Synced';
+        else if (cloudSyncStatus === 'offline') el.textContent = 'Offline · saved on device';
         else el.textContent = 'Syncing…';
       }
 
       async function uploadMediaToSupabase(key, dataUrl) {
         if (!dataUrl || typeof fetch === 'undefined') return null;
         try {
+          const code = getFamilyCode();
+          if (!code) return null;
           const resp = await fetch(dataUrl);
           const blob = await resp.blob();
-          const code = getFamilyCode();
           const objectPath = `${encodeURIComponent(code)}/${encodeURIComponent(key)}`;
           const upRes = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${objectPath}`, {
             method: 'POST',
@@ -1117,6 +1291,7 @@
       async function pushToSupabaseNow() {
         if (typeof fetch === 'undefined' || doctorLinkView) return;
         const code = getFamilyCode();
+        if (!code) return;
         state.familyCode = code;
         try {
           const res = await fetch(`${SUPABASE_URL}/rest/v1/careloop_households?on_conflict=family_code`, {
@@ -1153,6 +1328,7 @@
       async function pullFromSupabase(isInitial) {
         if (typeof fetch === 'undefined' || doctorLinkView) return;
         const code = getFamilyCode();
+        if (!code) return;
         try {
           if (!isInitial && lastSeenRemoteUpdatedAt) {
             const headRes = await fetch(`${SUPABASE_URL}/rest/v1/careloop_households?family_code=eq.${encodeURIComponent(code)}&select=updated_at`, {
@@ -1190,11 +1366,21 @@
 
           if (remoteTs > localTs || isInitial && !localTs) {
             const prevVideoIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
+            const keepDevicePid = state.deviceParentId;
+            const keepDeviceMade = state.deviceSelectionMade;
+            const keepLang = state.language;
             state = rData.dataVersion !== DATA_VERSION ? migrateToV3(rData) : rData;
             state.familyCode = code;
+            state.onboarded = true;
+            state.role = getActiveRole();
+            if (state.role === 'parent') {
+              state.deviceParentId = keepDevicePid;
+              state.deviceSelectionMade = keepDeviceMade;
+              state.language = keepLang;
+            }
             saveState(state, true, true);
 
-            if (!isInitial && getActiveRole() === 'family' && state.onboarded) {
+            if (!isInitial && getActiveRole() === 'family' && authState.view === 'app') {
               const freshVideo = (state.doseLogs || []).find((l) => l.status === 'taken_video' && !prevVideoIds.has(l.id));
               if (freshVideo) {
                 const med = state.medicines.find((m) => m.id === freshVideo.medicineId);
@@ -1209,7 +1395,7 @@
                 showToast(`Live video proof received from ${parentDisplayName(par)}`);
               }
             }
-            if (!modalState && !activeAlarm && !cameraState.active && !fridgePreviewState) {
+            if (authState.view === 'app' && !modalState && !activeAlarm && !cameraState.active && !fridgePreviewState) {
               renderApp();
             }
           } else if (isInitial && localTs > remoteTs) {
@@ -1296,7 +1482,15 @@
           rangeNormal: 'Normal',
           rangeBorderline: 'Borderline',
           rangeHigh: 'High',
-          callWho: 'Who would you like to call?'
+          callWho: 'Who would you like to call?',
+          enterFamilyCode: 'Enter family code',
+          enterFamilyCodeSub: 'Ask your family for the 6-digit code shown in CareLoop.',
+          clearKey: 'Clear',
+          connectBtn: 'Connect',
+          connectingBtn: 'Connecting…',
+          pairSignOut: 'Sign out / Unpair this phone',
+          confirmSignOutTitle: 'Unpair this phone?',
+          confirmSignOutBody: 'You will need a new pairing code from your family to connect this phone again.'
         },
         hi: {
           greetingMorning: 'सुप्रभात',
@@ -1369,7 +1563,15 @@
           rangeNormal: 'सामान्य',
           rangeBorderline: 'सीमा पर',
           rangeHigh: 'उच्च',
-          callWho: 'आप किसे कॉल करना चाहेंगे?'
+          callWho: 'आप किसे कॉल करना चाहेंगे?',
+          enterFamilyCode: 'परिवार का कोड दर्ज करें',
+          enterFamilyCodeSub: 'केयरलूप में परिवार द्वारा दिखाया गया 6 अंकों का कोड दर्ज करें।',
+          clearKey: 'साफ़ करें',
+          connectBtn: 'जोड़ें',
+          connectingBtn: 'जोड़ रहे हैं…',
+          pairSignOut: 'इस फोन को साइन आउट / अनपेयर करें',
+          confirmSignOutTitle: 'क्या इस फोन को अनपेयर करें?',
+          confirmSignOutBody: 'दोबारा जोड़ने के लिए परिवार से नया 6 अंकों का कोड लेना होगा।'
         }
       };
 
@@ -1436,43 +1638,283 @@
       }
 
       /* =========================================================
-         5. STATE, WINDOW ROLE, SYNC & READ-ONLY DOCTOR LINK LOADER
+         5. AUTH ROUTING, STATE, SYNC & DOCTOR LINK LOADER
       ========================================================= */
       const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('careloop_sync') : null;
+      const authState = {
+        initialized: false,
+        loading: true,
+        session: null,
+        user: null,
+        member: null,
+        household: null,
+        members: [],
+        view: 'loading', // 'loading' | 'welcome' | 'family-auth' | 'verify-email' | 'forgot-password' | 'reset-password' | 'create-household' | 'show-pairing' | 'parent-pin' | 'app' | 'auth-error'
+        authTab: 'signin',
+        joinMode: false,
+        pinDigits: '',
+        pendingEmail: '',
+        justCreatedPairing: false,
+        recoveryPending: false,
+        error: null,
+        notice: null,
+        busy: false
+      };
+
       let state = loadState();
       let selectedFamilyParentId = 'all'; // 'all' | parent.id
       let incomingVideoBanner = null;
       let doctorLinkView = null; // null | { expired, payload }
+      let routeEpoch = 0;
 
-      function getUrlRoleOverride() {
+      function detectAuthUrlHints() {
         try {
-          const p = new URLSearchParams(window.location.search || '');
-          const r = p.get('role');
-          if (r === 'parent' || r === 'family') return r;
+          const searchStr = window.location.search || '';
+          const hashStr = window.location.hash || '';
+          const sp = new URLSearchParams(searchStr);
+          const hp = new URLSearchParams(hashStr.startsWith('#') ? hashStr.slice(1) : hashStr);
+          const type = sp.get('type') || hp.get('type') || '';
+          if (type === 'recovery') {
+            authState.recoveryPending = true;
+            authState.view = 'reset-password';
+          }
+          const errDesc = sp.get('error_description') || hp.get('error_description');
+          if (errDesc) {
+            authState.error = errDesc;
+          }
         } catch (e) {}
-        return null;
       }
 
-      let windowRole = null;
-      (function initWindowRole() {
-        const urlRole = getUrlRoleOverride();
-        if (urlRole) {
-          windowRole = urlRole;
-          state.onboarded = true;
-          try { sessionStorage.setItem('careloop_window_role', urlRole); } catch (e) {}
+      function clearAuthUrlArtifacts() {
+        try {
+          const h = window.location.hash || '';
+          const s = window.location.search || '';
+          if (h.startsWith('#doctor=')) return;
+          if (s.includes('code=') || s.includes('error=') || h.includes('access_token=') || h.includes('type=') || h.includes('error=')) {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        } catch (e) {}
+      }
+
+      function getActiveRole() {
+        return (authState.member && authState.member.role) || 'family';
+      }
+
+      function isSessionVerified(user) {
+        if (!user) return false;
+        if (user.is_anonymous) return true;
+        const provider = (user.app_metadata && user.app_metadata.provider) || 'email';
+        if (provider !== 'email') return true;
+        return !!user.email_confirmed_at;
+      }
+
+      function resetClientSessionState() {
+        authState.session = null;
+        authState.user = null;
+        authState.member = null;
+        authState.household = null;
+        authState.members = [];
+        authState.view = 'welcome';
+        authState.pinDigits = '';
+        authState.justCreatedPairing = false;
+        authState.recoveryPending = false;
+        authState.error = null;
+        authState.notice = null;
+        authState.busy = false;
+        lastSeenRemoteUpdatedAt = null;
+        incomingVideoBanner = null;
+        summaryGenerated = false;
+        selectedFamilyParentId = 'all';
+        modalState = null;
+        fridgePreviewState = null;
+        stopAlarmAudio();
+        if (activeAlarm) closeAlarmOverlay();
+        state = createEmptyState();
+        state.language = getSavedLanguage();
+      }
+
+      async function loadHouseholdMembers(householdId) {
+        const hid = householdId || (authState.household && authState.household.id);
+        if (!sb || !hid) { authState.members = []; return; }
+        const { data, error } = await sb
+          .from('household_members')
+          .select('id, user_id, role, parent_id, display_name, email, joined_at')
+          .eq('household_id', hid)
+          .order('joined_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          authState.members = data;
+        }
+      }
+
+      async function persistDeviceParentSelection(parentId) {
+        if (!authState.member) return;
+        const val = parentId || null;
+        try {
+          localStorage.setItem('careloop_device_choice_' + authState.member.id, val || 'shared');
+        } catch (e) {}
+        authState.member.parent_id = val;
+        if (sb) {
+          await sb.from('household_members').update({ parent_id: val }).eq('id', authState.member.id);
+        }
+      }
+
+      async function refreshSessionAndRoute(reason) {
+        const myEpoch = ++routeEpoch;
+        if (!sb) {
+          authState.loading = false;
+          authState.initialized = true;
+          authState.view = 'welcome';
+          authState.error = 'Authentication service could not load. Please check your connection and refresh.';
+          renderApp();
           return;
         }
-        try {
-          const savedWinRole = sessionStorage.getItem('careloop_window_role');
-          if (savedWinRole === 'parent' || savedWinRole === 'family') windowRole = savedWinRole;
-        } catch (e) {}
-      })();
 
-      function getActiveRole() { return windowRole || state.role; }
-      function setActiveRole(role) {
-        windowRole = role;
-        state.role = role;
-        try { sessionStorage.setItem('careloop_window_role', role); } catch (e) {}
+        try {
+          const { data: sessData, error: sessErr } = await sb.auth.getSession();
+          if (myEpoch !== routeEpoch) return;
+          if (sessErr) throw sessErr;
+
+          const session = (sessData && sessData.session) || null;
+          authState.session = session;
+          authState.user = session ? session.user : null;
+
+          if (authState.recoveryPending || reason === 'PASSWORD_RECOVERY') {
+            authState.recoveryPending = true;
+            authState.loading = false;
+            authState.initialized = true;
+            authState.view = 'reset-password';
+            clearAuthUrlArtifacts();
+            renderApp();
+            return;
+          }
+
+          if (!session || !session.user) {
+            const keepPreAuthViews = new Set(['family-auth', 'verify-email', 'forgot-password', 'reset-password']);
+            const preservedView = keepPreAuthViews.has(authState.view) ? authState.view : 'welcome';
+            const preservedError = authState.error;
+            const preservedNotice = authState.notice;
+            const preservedEmail = authState.pendingEmail;
+            const preservedTab = authState.authTab;
+            resetClientSessionState();
+            authState.view = preservedView;
+            authState.error = preservedError;
+            authState.notice = preservedNotice;
+            authState.pendingEmail = preservedEmail;
+            authState.authTab = preservedTab;
+            authState.loading = false;
+            authState.initialized = true;
+            clearAuthUrlArtifacts();
+            renderApp();
+            renderOverlay();
+            return;
+          }
+
+          if (!isSessionVerified(session.user)) {
+            authState.member = null;
+            authState.household = null;
+            authState.pendingEmail = session.user.email || authState.pendingEmail || '';
+            authState.view = 'verify-email';
+            authState.loading = false;
+            authState.initialized = true;
+            clearAuthUrlArtifacts();
+            renderApp();
+            return;
+          }
+
+          const { data: rows, error: mErr } = await sb
+            .from('household_members')
+            .select('*, households(*)')
+            .eq('user_id', session.user.id)
+            .order('joined_at', { ascending: false });
+          if (myEpoch !== routeEpoch) return;
+          if (mErr) throw mErr;
+
+          const list = Array.isArray(rows) ? rows : [];
+          if (!list.length) {
+            authState.member = null;
+            authState.household = null;
+            authState.members = [];
+            authState.view = session.user.is_anonymous ? 'parent-pin' : 'create-household';
+            authState.loading = false;
+            authState.initialized = true;
+            clearAuthUrlArtifacts();
+            renderApp();
+            return;
+          }
+
+          const picked = (!session.user.is_anonymous ? list.find((r) => r.role === 'family') : null) || list[0];
+          let hh = picked.households || null;
+          if (!hh) {
+            const { data: hhRow } = await sb.from('households').select('*').eq('id', picked.household_id).maybeSingle();
+            hh = hhRow || { id: picked.household_id, name: 'Family' };
+          }
+          if (myEpoch !== routeEpoch) return;
+
+          const prevHouseholdId = authState.household && authState.household.id;
+          authState.member = picked;
+          authState.household = hh;
+
+          if (prevHouseholdId !== hh.id || reason === 'INITIAL' || reason === 'SIGNED_IN') {
+            lastSeenRemoteUpdatedAt = null;
+            state = loadState(hh.id);
+            state.familyCode = hh.id;
+            state.onboarded = true;
+            state.role = picked.role;
+            if (picked.role === 'parent') {
+              let savedChoice = null;
+              try { savedChoice = localStorage.getItem('careloop_device_choice_' + picked.id); } catch (e) {}
+              if (picked.parent_id) {
+                state.deviceParentId = picked.parent_id;
+                state.deviceSelectionMade = true;
+              } else if (savedChoice === 'shared') {
+                state.deviceParentId = null;
+                state.deviceSelectionMade = true;
+              } else {
+                state.deviceParentId = null;
+                state.deviceSelectionMade = false;
+              }
+            }
+            if (pendingInlineMediaMigration && state.doseLogs) {
+              await migrateInlineMediaToIdb(state.doseLogs);
+              pendingInlineMediaMigration = false;
+            }
+            await preloadVisibleMedia();
+            await pullFromSupabase(true);
+            if (picked.role === 'parent' && state.parents.length === 1 && !state.deviceSelectionMade) {
+              state.deviceParentId = state.parents[0].id;
+              state.deviceSelectionMade = true;
+            }
+          }
+
+          if (picked.role === 'family') {
+            await loadHouseholdMembers(hh.id);
+          }
+          if (myEpoch !== routeEpoch) return;
+
+          authState.loading = false;
+          authState.initialized = true;
+          authState.error = null;
+          authState.view = authState.justCreatedPairing ? 'show-pairing' : 'app';
+          clearAuthUrlArtifacts();
+          renderApp();
+          renderOverlay();
+
+          if (pendingMigrationMessage) {
+            showToast(pendingMigrationMessage);
+            pendingMigrationMessage = null;
+          }
+          if (authState.view === 'app' && getActiveRole() === 'parent') {
+            recordParentHeartbeat(true);
+            checkScheduleTick();
+          }
+        } catch (err) {
+          if (myEpoch !== routeEpoch) return;
+          authState.loading = false;
+          authState.initialized = true;
+          authState.error = (err && err.message) || 'Could not load your account.';
+          if (!authState.household) authState.view = 'auth-error';
+          renderApp();
+        }
       }
 
       function getParentById(pid) {
@@ -1490,10 +1932,18 @@
       }
 
       function handleRemoteSync(msg) {
+        if (authState.view !== 'app' || !authState.household) return;
         const prevIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
-        state = loadState();
+        const loaded = loadState(authState.household.id);
+        loaded.role = getActiveRole();
+        loaded.onboarded = true;
+        if (loaded.role === 'parent') {
+          loaded.deviceParentId = state.deviceParentId;
+          loaded.deviceSelectionMade = state.deviceSelectionMade;
+        }
+        state = loaded;
 
-        if (getActiveRole() === 'family' && state.onboarded) {
+        if (getActiveRole() === 'family') {
           if (msg && msg.type === 'DOSE_VIDEO_SENT') {
             incomingVideoBanner = { logId: msg.logId, parentName: msg.parentName, medicineName: msg.medicineName, dose: msg.dose, capturedAt: msg.capturedAt };
             showToast(`Live video proof received from ${msg.parentName || 'Parent'}`);
@@ -1508,7 +1958,7 @@
           }
           preloadVisibleMedia();
           renderApp();
-        } else if (getActiveRole() === 'parent' && state.onboarded) {
+        } else if (getActiveRole() === 'parent') {
           renderApp();
           checkScheduleTick();
         }
@@ -1518,7 +1968,9 @@
         syncChannel.onmessage = (ev) => handleRemoteSync(ev.data);
       }
       window.addEventListener('storage', (ev) => {
-        if (ev.key === STORAGE_KEY) handleRemoteSync({ type: 'STORAGE_SYNC' });
+        if (authState.household && ev.key === getStateStorageKey(authState.household.id)) {
+          handleRemoteSync({ type: 'STORAGE_SYNC' });
+        }
       });
 
       let parentScreen = 'home'; // 'home' | 'vitals'
@@ -1631,7 +2083,7 @@
       // Feature B: Parent Activity Heartbeat (throttled 60s for taps)
       let lastTapHeartbeatAt = 0;
       function recordParentHeartbeat(force) {
-        if (!state.onboarded || getActiveRole() !== 'parent') return;
+        if (authState.view !== 'app' || !authState.household || getActiveRole() !== 'parent') return;
         const now = Date.now();
         if (!force && (now - lastTapHeartbeatAt < 60000)) return;
         lastTapHeartbeatAt = now;
@@ -1802,13 +2254,30 @@
         if (activeAlarm) try { history.pushState({ careloopAlarm: true }, ''); } catch (e) {}
       });
       window.addEventListener('keydown', (e) => {
-        if (activeAlarm && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); }
+        if (activeAlarm && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return; }
+        if (authState.view === 'parent-pin' && !authState.busy && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          if (/^\d$/.test(e.key) && authState.pinDigits.length < 6) {
+            authState.pinDigits += e.key;
+            authState.error = null;
+            renderApp();
+          } else if (e.key === 'Backspace' && authState.pinDigits.length > 0) {
+            e.preventDefault();
+            authState.pinDigits = authState.pinDigits.slice(0, -1);
+            authState.error = null;
+            renderApp();
+          } else if (e.key === 'Enter' && authState.pinDigits.length === 6) {
+            e.preventDefault();
+            submitParentPairingCode();
+          }
+        }
       }, true);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           if (activeAlarm) acquireWakeLock();
-          recordParentHeartbeat(true);
-          pullFromSupabase(false);
+          if (authState.view === 'app') {
+            recordParentHeartbeat(true);
+            pullFromSupabase(false);
+          }
         }
       });
       document.addEventListener('fullscreenchange', () => { if (activeAlarm) renderOverlay(); });
@@ -1860,7 +2329,7 @@
       }
 
       function checkScheduleTick() {
-        if (doctorLinkView) return;
+        if (doctorLinkView || authState.view !== 'app' || !authState.household) return;
         const now = Date.now();
 
         const schedule = getTodaysSchedule('all');
@@ -1919,7 +2388,7 @@
       setInterval(checkScheduleTick, 15000);
       setInterval(() => recordParentHeartbeat(true), 5 * 60000);
       setInterval(() => {
-        if (getActiveRole() === 'family' && state.onboarded && familyTab === 'today') {
+        if (authState.view === 'app' && authState.household && getActiveRole() === 'family' && familyTab === 'today') {
           evaluateInactivityEscalations();
           renderApp();
         }
@@ -2352,12 +2821,12 @@
         });
       }
 
-      async function callLocalApi(path, payload) {
+      async function callLocalApi(path, payload, extraHeaders) {
         let res;
         try {
           res = await fetch(path, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) },
             body: JSON.stringify(payload)
           });
         } catch (err) {
@@ -2790,8 +3259,21 @@
       }
 
       /* =========================================================
-         12. RENDER: ONBOARDING & PARENT MODE
+         12. RENDER: WELCOME, AUTH, PAIRING & PARENT MODE
       ========================================================= */
+      function googleIconSvg() {
+        return `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.8 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.5a4.7 4.7 0 0 1-2.04 3.08v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.45z"/><path fill="#34A853" d="M12 22c2.76 0 5.08-.91 6.77-2.47l-3.3-2.56c-.92.62-2.1.98-3.47.98-2.67 0-4.93-1.8-5.74-4.22H2.85v2.64A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.26 13.73A6 6 0 0 1 5.95 12c0-.6.11-1.18.31-1.73V7.63H2.85A10 10 0 0 0 2 12c0 1.61.39 3.14 1.08 4.37l3.18-2.64z"/><path fill="#EA4335" d="M12 6.05c1.5 0 2.85.52 3.91 1.53l2.93-2.93C17.07 2.99 14.76 2 12 2A10 10 0 0 0 2.85 7.63l3.41 2.64c.81-2.42 3.07-4.22 5.74-4.22z"/></svg>`;
+      }
+
+      function renderLoadingScreen() {
+        return `
+          <main class="auth-shell" style="text-align:center;">
+            <h1 class="onboarding-wordmark" style="font-size:40px;margin-bottom:8px;">CareLoop</h1>
+            <p class="auth-sub" style="margin:0;">Loading your family space…</p>
+          </main>
+        `;
+      }
+
       function renderOnboarding() {
         return `
           <main class="onboarding-shell">
@@ -2799,9 +3281,238 @@
               <h1 class="onboarding-wordmark">CareLoop</h1>
               <p class="onboarding-tagline">We don't lock the phone. We loop the family in.</p>
             </div>
-            <div class="onboarding-actions">
-              <button class="btn-primary-lg" data-action="onboard-parent">I'm the parent</button>
-              <button class="btn-secondary-lg" data-action="onboard-family">I'm family</button>
+            <div>
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+              <div class="onboarding-actions">
+                <button class="btn-primary-lg" ${authState.busy ? 'disabled' : ''} data-action="onboard-parent">I'm the parent</button>
+                <button class="btn-secondary-lg" ${authState.busy ? 'disabled' : ''} data-action="onboard-family">I'm family</button>
+              </div>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderFamilyAuthScreen() {
+        const isSignup = authState.authTab === 'signup';
+        return `
+          <main class="auth-shell">
+            <div style="margin-bottom:18px;">
+              <button class="parent-back-row" style="font-size:15px;" data-action="auth-back-welcome">${iconSvg('chevron-left', 20)}<span>Back</span></button>
+            </div>
+            <div class="auth-card">
+              <h1 class="auth-title">${isSignup ? 'Create family account' : 'Family sign in'}</h1>
+              <p class="auth-sub">${isSignup ? 'Start a CareLoop household for your parents.' : 'Sign in to view daily adherence, vitals, and videos.'}</p>
+
+              <div class="segmented" style="margin-bottom:20px;">
+                <button type="button" class="segmented-btn ${!isSignup ? 'active' : ''}" data-action="auth-set-tab" data-tab="signin">Sign in</button>
+                <button type="button" class="segmented-btn ${isSignup ? 'active' : ''}" data-action="auth-set-tab" data-tab="signup">Create account</button>
+              </div>
+
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+              ${authState.notice ? `<div class="auth-notice">${escapeHtml(authState.notice)}</div>` : ''}
+
+              ${isSignup ? `
+                <form id="auth-signup-form" novalidate>
+                  <div class="field"><label class="field-label" for="auth-name">Your name</label><input class="input" id="auth-name" type="text" autocomplete="name" placeholder="e.g. Rahul" required /></div>
+                  <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" type="email" autocomplete="email" placeholder="you@example.com" required /></div>
+                  <div class="field"><label class="field-label" for="auth-password">Password (min 6 characters)</label><input class="input" id="auth-password" type="password" autocomplete="new-password" minlength="6" required /></div>
+                  <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Creating account…' : 'Create account'}</button>
+                </form>
+              ` : `
+                <form id="auth-signin-form" novalidate>
+                  <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" type="email" autocomplete="email" value="${escapeHtml(authState.pendingEmail || '')}" placeholder="you@example.com" required /></div>
+                  <div class="field">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                      <label class="field-label" for="auth-password" style="margin:0;">Password</label>
+                      <button type="button" style="font-size:12px;color:var(--accent);font-weight:500;" data-action="auth-open-forgot">Forgot password?</button>
+                    </div>
+                    <input class="input" id="auth-password" type="password" autocomplete="current-password" required />
+                  </div>
+                  <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Signing in…' : 'Sign in'}</button>
+                </form>
+              `}
+
+              <div class="auth-divider">or</div>
+              <button type="button" class="google-btn" ${authState.busy ? 'disabled' : ''} data-action="auth-google">
+                ${googleIconSvg()}
+                <span>Continue with Google</span>
+              </button>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderVerifyEmailScreen() {
+        return `
+          <main class="auth-shell">
+            <div class="auth-card">
+              <h1 class="auth-title">Verify your email</h1>
+              <p class="auth-sub">We sent a verification link to <strong>${escapeHtml(authState.pendingEmail || 'your email')}</strong>. Open that link first, then return here to sign in.</p>
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+              ${authState.notice ? `<div class="auth-notice">${escapeHtml(authState.notice)}</div>` : ''}
+              <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+                <button type="button" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''} data-action="auth-resend-verify">${authState.busy ? 'Sending…' : 'Resend verification email'}</button>
+                <button type="button" class="btn-secondary-lg" style="min-height:52px;font-size:15px;" data-action="auth-back-signin">Back to sign in</button>
+              </div>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderForgotPasswordScreen() {
+        return `
+          <main class="auth-shell">
+            <div style="margin-bottom:18px;">
+              <button class="parent-back-row" style="font-size:15px;" data-action="auth-back-signin">${iconSvg('chevron-left', 20)}<span>Back to sign in</span></button>
+            </div>
+            <div class="auth-card">
+              <h1 class="auth-title">Reset password</h1>
+              <p class="auth-sub">Enter your email address and we will send a password reset link.</p>
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+              ${authState.notice ? `<div class="auth-notice">${escapeHtml(authState.notice)}</div>` : ''}
+              <form id="auth-forgot-form" novalidate>
+                <div class="field"><label class="field-label" for="forgot-email">Email</label><input class="input" id="forgot-email" type="email" autocomplete="email" value="${escapeHtml(authState.pendingEmail || '')}" placeholder="you@example.com" required /></div>
+                <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Sending…' : 'Send reset link'}</button>
+              </form>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderResetPasswordScreen() {
+        return `
+          <main class="auth-shell">
+            <div class="auth-card">
+              <h1 class="auth-title">Set a new password</h1>
+              <p class="auth-sub">Choose a new password for your CareLoop family account.</p>
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+              <form id="auth-reset-form" novalidate>
+                <div class="field"><label class="field-label" for="reset-pass-1">New password (min 6 characters)</label><input class="input" id="reset-pass-1" type="password" autocomplete="new-password" minlength="6" required /></div>
+                <div class="field"><label class="field-label" for="reset-pass-2">Confirm new password</label><input class="input" id="reset-pass-2" type="password" autocomplete="new-password" minlength="6" required /></div>
+                <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+                  <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Updating…' : 'Update password'}</button>
+                  <button type="button" class="text-link-muted" data-action="auth-cancel-reset">Cancel</button>
+                </div>
+              </form>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderCreateHouseholdScreen() {
+        const metaName = (authState.user && authState.user.user_metadata && (authState.user.user_metadata.display_name || authState.user.user_metadata.full_name)) || '';
+        const fallbackName = metaName || (authState.user && authState.user.email ? authState.user.email.split('@')[0] : '');
+        return `
+          <main class="auth-shell">
+            <div class="auth-card">
+              <h1 class="auth-title">${authState.joinMode ? 'Join your family' : 'Set up your family'}</h1>
+              <p class="auth-sub">${authState.joinMode ? 'Enter the 6-digit pairing code shared by a family member.' : 'Create your family household to pair your parents\' phone and add family members.'}</p>
+              ${authState.error ? `<div class="auth-error">${escapeHtml(authState.error)}</div>` : ''}
+
+              ${authState.joinMode ? `
+                <form id="join-family-form" novalidate>
+                  <div class="field"><label class="field-label" for="join-hh-code">6-digit pairing code</label><input class="input tnum" id="join-hh-code" inputmode="numeric" maxlength="6" placeholder="123456" required /></div>
+                  <div class="field"><label class="field-label" for="join-hh-display">Your name</label><input class="input" id="join-hh-display" value="${escapeHtml(fallbackName)}" placeholder="e.g. Priya" required /></div>
+                  <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Joining…' : 'Join family'}</button>
+                </form>
+                <div style="text-align:center;margin-top:16px;">
+                  <button type="button" class="text-link-muted" data-action="toggle-join-mode" data-join="0">Create a new family instead</button>
+                </div>
+              ` : `
+                <form id="create-household-form" novalidate>
+                  <div class="field"><label class="field-label" for="new-hh-name">Family name</label><input class="input" id="new-hh-name" placeholder="e.g. Sharma Family" required /></div>
+                  <div class="field"><label class="field-label" for="new-hh-display">Your name</label><input class="input" id="new-hh-display" value="${escapeHtml(fallbackName)}" placeholder="e.g. Rahul" required /></div>
+                  <button type="submit" class="btn-primary-lg" style="min-height:54px;font-size:16px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Creating…' : 'Create household'}</button>
+                </form>
+                <div style="text-align:center;margin-top:16px;">
+                  <button type="button" class="text-link-muted" data-action="toggle-join-mode" data-join="1">Joining an existing family with a code?</button>
+                </div>
+              `}
+
+              <div style="border-top:1px solid var(--divider);margin-top:18px;padding-top:14px;text-align:center;">
+                <button type="button" class="text-link-muted" style="font-size:13px;" data-action="family-signout">Sign out (${escapeHtml((authState.user && authState.user.email) || '')})</button>
+              </div>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderShowPairingCodeScreen() {
+        const hh = authState.household || {};
+        const code = hh.pairing_code || '';
+        return `
+          <main class="auth-shell">
+            <div class="auth-card" style="text-align:center;">
+              <p class="hero-eyebrow" style="margin-bottom:10px;">Household ready</p>
+              <h1 class="auth-title" style="font-size:30px;">Enter this code on your parent's phone</h1>
+              <p class="auth-sub" style="margin-bottom:4px;">On your parent's phone, open CareLoop and tap "I'm the parent".</p>
+
+              <div class="pairing-code-box">
+                <div class="pairing-code-digits tnum">${escapeHtml(formatPairingCode(code))}</div>
+                <div style="font-size:13px;color:var(--ink-secondary);margin-top:10px;">Valid for 24 hours · Also works for adding other family members</div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <button type="button" class="btn-primary-lg" style="min-height:56px;font-size:16px;" data-action="continue-to-dashboard">Continue to dashboard</button>
+                <button type="button" class="btn-secondary-lg" style="min-height:50px;font-size:15px;" data-action="copy-pairing-code">Copy pairing code</button>
+              </div>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderParentPairingScreen() {
+        const lang = getParentLanguage();
+        const digits = authState.pinDigits || '';
+        const slots = [];
+        for (let i = 0; i < 6; i++) {
+          const ch = digits[i] || '';
+          slots.push(`<div class="numpad-slot tnum ${ch ? 'filled' : ''}">${escapeHtml(ch)}</div>`);
+        }
+        return `
+          <main class="parent-shell" style="display:flex;flex-direction:column;justify-content:space-between;">
+            <div>
+              <div class="parent-topbar">
+                <button class="parent-back-row" data-action="auth-back-welcome-parent">${iconSvg('chevron-left', 22)}<span>${t('back')}</span></button>
+                <div class="lang-toggle" role="group" aria-label="Language">
+                  <button class="lang-btn ${lang === 'en' ? 'active' : ''}" data-action="set-lang" data-lang="en">English</button>
+                  <button class="lang-btn ${lang === 'hi' ? 'active' : ''}" data-action="set-lang" data-lang="hi">हिंदी</button>
+                </div>
+              </div>
+
+              <h1 class="parent-greeting" style="font-size:34px;">${t('enterFamilyCode')}</h1>
+              <p class="parent-date" style="margin-bottom:12px;">${t('enterFamilyCodeSub')}</p>
+
+              ${authState.error ? `<div class="auth-error" style="font-size:16px;">${escapeHtml(authState.error)}</div>` : ''}
+
+              <div class="numpad-slots" aria-label="6-digit pairing code">${slots.join('')}</div>
+            </div>
+
+            <div>
+              <div class="numpad-grid">
+                ${['1','2','3','4','5','6','7','8','9'].map((d) => `<button type="button" class="numpad-key tnum" data-action="pin-digit" data-digit="${d}">${d}</button>`).join('')}
+                <button type="button" class="numpad-key numpad-key-muted" data-action="pin-clear">${t('clearKey')}</button>
+                <button type="button" class="numpad-key tnum" data-action="pin-digit" data-digit="0">0</button>
+                <button type="button" class="numpad-key numpad-key-muted" aria-label="Backspace" data-action="pin-back">${iconSvg('chevron-left', 24)}</button>
+              </div>
+              <button type="button" class="btn-primary-lg" ${digits.length === 6 && !authState.busy ? '' : 'disabled'} data-action="parent-pin-submit">
+                ${authState.busy ? t('connectingBtn') : t('connectBtn')}
+              </button>
+            </div>
+          </main>
+        `;
+      }
+
+      function renderAuthErrorScreen() {
+        return `
+          <main class="auth-shell">
+            <div class="auth-card">
+              <h1 class="auth-title">Connection issue</h1>
+              <p class="auth-sub">${escapeHtml(authState.error || 'Could not load your CareLoop account right now.')}</p>
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <button type="button" class="btn-primary-lg" style="min-height:54px;font-size:16px;" data-action="retry-auth-route">Try again</button>
+                <button type="button" class="btn-secondary-lg" style="min-height:52px;font-size:15px;" data-action="family-signout">Sign out</button>
+              </div>
             </div>
           </main>
         `;
@@ -3516,28 +4227,94 @@
 
       function renderFamilySettings() {
         const freq = (state.settings && state.settings.freqTimes) || DEFAULT_FREQ_TIMES;
+        const hh = authState.household || {};
+        const me = authState.member || {};
+        const user = authState.user || {};
+        const myName = me.display_name || (user.user_metadata && (user.user_metadata.display_name || user.user_metadata.full_name)) || '';
+        const pairCode = hh.pairing_code || '';
+        const pairExpMs = hh.pairing_code_expires_at ? new Date(hh.pairing_code_expires_at).getTime() : 0;
+        const pairExpired = pairExpMs ? pairExpMs < Date.now() : false;
+        const pairExpLabel = pairExpMs
+          ? (pairExpired
+              ? 'Expired — tap Regenerate for a new 6-digit code'
+              : 'Valid until ' + new Date(pairExpMs).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true }))
+          : 'Share this code on your parent\'s phone';
+        const members = Array.isArray(authState.members) ? authState.members : [];
         return `
           <header class="family-header">
             <div>
               <h1 class="family-title">Settings</h1>
-              <p class="family-subtitle">Parents, contacts & frequency schedule</p>
+              <p class="family-subtitle">${escapeHtml(hh.name || 'CareLoop Household')} · account, pairing & schedule</p>
             </div>
           </header>
 
           <section class="section-block">
             <div class="section-header-row">
-              <h2 class="section-label">Family sync</h2>
-              <span id="supa-sync-status" class="chip chip-accent">${cloudSyncStatus === 'synced' ? 'Synced · ' + escapeHtml(getFamilyCode()) : (cloudSyncStatus === 'offline' ? 'Offline · saved on device' : 'Syncing…')}</span>
+              <h2 class="section-label">My account</h2>
+              <span class="chip chip-neutral">${escapeHtml((user.app_metadata && user.app_metadata.provider) === 'google' ? 'Google' : 'Email')}</span>
             </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
-              <input class="input tnum" id="set-family-code" style="max-width:200px;text-transform:uppercase;" value="${escapeHtml(getFamilyCode())}" placeholder="Family code" />
-              <button class="btn-pill btn-pill-accent" data-action="apply-family-code">Join / Switch code</button>
-              <button class="btn-pill btn-pill-ghost" data-action="new-family-code">New code</button>
+            <div class="field" style="margin-bottom:12px;">
+              <label class="field-label" for="acc-display-name">Your name</label>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                <input class="input" id="acc-display-name" style="max-width:260px;" value="${escapeHtml(myName)}" placeholder="Your name" />
+                <button class="btn-pill btn-pill-soft" data-action="save-account-name">Save name</button>
+              </div>
             </div>
+            <div style="font-size:14px;color:var(--ink-secondary);margin-bottom:14px;">Email: <strong style="color:var(--ink);font-weight:500;">${escapeHtml(user.email || '—')}</strong></div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button class="btn-pill btn-pill-soft" data-action="copy-role-link" data-role="parent">Copy Parent phone link</button>
-              <button class="btn-pill btn-pill-soft" data-action="copy-role-link" data-role="family">Copy Family phone link</button>
+              <button class="btn-pill btn-pill-ghost" data-action="open-change-password">Change password</button>
             </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-header-row">
+              <h2 class="section-label">Pairing code</h2>
+              <span id="supa-sync-status" class="chip chip-accent">${cloudSyncStatus === 'synced' ? 'Synced' : (cloudSyncStatus === 'offline' ? 'Offline · saved on device' : 'Syncing…')}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;background:var(--bg-soft);border-radius:14px;padding:16px 20px;margin-bottom:10px;">
+              <div>
+                <div class="tnum" style="font-family:var(--font-display);font-size:32px;font-weight:500;letter-spacing:0.16em;color:${pairExpired ? 'var(--crimson)' : 'var(--ink)'};line-height:1.1;">
+                  ${pairCode ? escapeHtml(formatPairingCode(pairCode)) : '— — —  — — —'}
+                </div>
+                <div style="font-size:13px;color:${pairExpired ? 'var(--crimson)' : 'var(--ink-secondary)'};margin-top:6px;">${escapeHtml(pairExpLabel)}</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                ${pairCode ? `<button class="btn-pill btn-pill-accent" data-action="copy-pairing-code">Copy code</button>` : ''}
+                <button class="btn-pill btn-pill-ghost" ${authState.busy ? 'disabled' : ''} data-action="regenerate-pairing-code">Regenerate</button>
+              </div>
+            </div>
+            <p class="section-muted-note" style="margin:0;">Enter this code on your parent's phone ("I'm the parent"), or share it with family members so they can join ${escapeHtml(hh.name || 'your family')}.</p>
+          </section>
+
+          <section class="section-block">
+            <div class="section-header-row">
+              <h2 class="section-label">Family members</h2>
+              <span class="chip chip-neutral">${members.length} ${members.length === 1 ? 'member' : 'members'}</span>
+            </div>
+            ${members.length ? `
+              <ul class="clean-list">
+                ${members.map((m) => {
+                  const isMe = user.id && m.user_id === user.id;
+                  const linkedParent = m.parent_id ? getParentById(m.parent_id) : null;
+                  const roleLabel = m.role === 'parent' ? 'Parent phone' : 'Family';
+                  const subText = m.role === 'parent'
+                    ? (linkedParent ? `Paired for ${parentDisplayName(linkedParent)}` : 'Paired device')
+                    : (m.email || 'Family member');
+                  return `
+                    <li class="clean-row">
+                      <div>
+                        <div style="font-size:16px;font-weight:500;">
+                          ${escapeHtml(m.display_name || (m.role === 'parent' ? 'Parent phone' : 'Family member'))}
+                          ${isMe ? `<span style="font-weight:400;color:var(--ink-secondary);"> (you)</span>` : ''}
+                          <span class="chip ${m.role === 'parent' ? 'chip-soft' : 'chip-accent'}" style="margin-left:8px;">${roleLabel}</span>
+                        </div>
+                        <div style="font-size:13px;color:var(--ink-secondary);margin-top:2px;">${escapeHtml(subText)}</div>
+                      </div>
+                    </li>
+                  `;
+                }).join('')}
+              </ul>
+            ` : `<p class="section-muted-note">No household members loaded yet.</p>`}
           </section>
 
           <section class="section-block">
@@ -3600,6 +4377,14 @@
               `).join('')}
             </div>
             <button class="btn-pill btn-pill-soft" style="margin-top:12px;" data-action="save-freq-times">Save default times</button>
+          </section>
+
+          <section class="section-block" style="border-bottom:none;">
+            <h2 class="section-label" style="margin-bottom:12px;">Account session & privacy</h2>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+              <button class="btn-pill btn-pill-soft" ${authState.busy ? 'disabled' : ''} data-action="family-signout">Sign out</button>
+              <button class="btn-pill btn-pill-danger" ${authState.busy ? 'disabled' : ''} data-action="confirm-delete-account">Delete my account</button>
+            </div>
           </section>
         `;
       }
@@ -3752,7 +4537,7 @@
 
       function renderActiveCharts() {
         destroyAllCharts();
-        if (doctorLinkView || getActiveRole() !== 'family' || !state.onboarded || !state.parents.length) return;
+        if (doctorLinkView || authState.view !== 'app' || getActiveRole() !== 'family' || !state.parents.length) return;
         if (familyTab === 'trends') {
           buildBPChart('chart-bp', trendRange, selectedFamilyParentId, false);
           buildSugarChart('chart-sugar', trendRange, selectedFamilyParentId, false);
@@ -4032,13 +4817,21 @@
             </div>
           `;
         } else if (modalState.type === 'device-switch') {
+          const hhName = (authState.household && authState.household.name) || 'This phone';
           root.innerHTML = `
             <div class="sheet-backdrop" data-action="close-modal">
               <div class="sheet-panel">
-                <div class="sheet-header"><h2 class="sheet-title">${t('whoUsesPhone')}</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
+                <div class="sheet-header"><h2 class="sheet-title">${state.parents.length > 1 ? t('whoUsesPhone') : escapeHtml(hhName)}</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
                 <div style="display:flex;flex-direction:column;gap:12px;">
-                  ${state.parents.map((p) => `<button class="btn-secondary-lg" style="justify-content:flex-start;" data-action="choose-device-parent" data-parent-id="${escapeHtml(p.id)}"><span class="avatar-circle" style="background:${escapeHtml(p.color)};">${escapeHtml(parentInitials(p))}</span><span>${escapeHtml(parentDisplayName(p))} · ${escapeHtml(p.name)}</span></button>`).join('')}
-                  <button class="btn-primary-lg" data-action="choose-device-parent" data-parent-id="">${t('sharedPhone')}</button>
+                  ${state.parents.length > 1 ? `
+                    ${state.parents.map((p) => `<button class="btn-secondary-lg" style="justify-content:flex-start;" data-action="choose-device-parent" data-parent-id="${escapeHtml(p.id)}"><span class="avatar-circle" style="background:${escapeHtml(p.color)};">${escapeHtml(parentInitials(p))}</span><span>${escapeHtml(parentDisplayName(p))} · ${escapeHtml(p.name)}</span></button>`).join('')}
+                    <button class="btn-primary-lg" data-action="choose-device-parent" data-parent-id="">${t('sharedPhone')}</button>
+                  ` : `
+                    <p style="font-size:15px;color:var(--ink-secondary);margin:0;">Paired with ${escapeHtml(hhName)}.</p>
+                  `}
+                  <div style="border-top:1px solid var(--divider);margin-top:6px;padding-top:14px;">
+                    <button class="btn-pill btn-pill-ghost" style="width:100%;height:44px;color:var(--crimson);" data-action="confirm-parent-signout">${t('pairSignOut')}</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -4367,6 +5160,55 @@
               </div>
             </div>
           `;
+        } else if (modalState.type === 'confirm-parent-signout') {
+          root.innerHTML = `
+            <div class="sheet-backdrop" data-action="close-modal">
+              <div class="sheet-panel">
+                <div class="sheet-header"><h2 class="sheet-title">${t('confirmSignOutTitle')}</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
+                <p style="font-size:15px;color:var(--ink-secondary);margin:0 0 24px;">${t('confirmSignOutBody')}</p>
+                <div style="display:flex;gap:12px;">
+                  <button class="btn-pill btn-pill-ghost" style="flex:1;height:46px;" data-action="close-modal">${t('cancel')}</button>
+                  <button class="btn-pill btn-pill-danger" style="flex:1;height:46px;" ${authState.busy ? 'disabled' : ''} data-action="parent-signout-exec">${t('pairSignOut')}</button>
+                </div>
+              </div>
+            </div>
+          `;
+        } else if (modalState.type === 'change-password') {
+          root.innerHTML = `
+            <div class="sheet-backdrop" data-action="close-modal">
+              <div class="sheet-panel">
+                <div class="sheet-header"><h2 class="sheet-title">Change password</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
+                ${modalState.error ? `<div class="auth-error">${escapeHtml(modalState.error)}</div>` : ''}
+                <form id="change-password-form" novalidate>
+                  <div class="field"><label class="field-label" for="cp-pass-1">New password (min 6 characters)</label><input class="input" id="cp-pass-1" type="password" autocomplete="new-password" minlength="6" required /></div>
+                  <div class="field"><label class="field-label" for="cp-pass-2">Confirm new password</label><input class="input" id="cp-pass-2" type="password" autocomplete="new-password" minlength="6" required /></div>
+                  <div style="display:flex;gap:12px;margin-top:8px;">
+                    <button type="button" class="btn-pill btn-pill-ghost" style="flex:1;height:46px;" data-action="close-modal">Cancel</button>
+                    <button type="submit" class="btn-pill btn-pill-accent" style="flex:1;height:46px;" ${authState.busy ? 'disabled' : ''}>${authState.busy ? 'Updating…' : 'Update password'}</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          `;
+        } else if (modalState.type === 'confirm-delete-account') {
+          const otherFamilyCount = (authState.members || []).filter((m) => m.role === 'family' && m.user_id !== (authState.user && authState.user.id)).length;
+          root.innerHTML = `
+            <div class="sheet-backdrop" data-action="close-modal">
+              <div class="sheet-panel">
+                <div class="sheet-header"><h2 class="sheet-title">Delete my account?</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
+                <p style="font-size:15px;color:var(--ink-secondary);margin:0 0 12px;">
+                  ${otherFamilyCount > 0
+                    ? 'Your CareLoop account will be permanently deleted. Other family members in this household will keep access.'
+                    : 'You are the only family member. Deleting your account permanently deletes your household, parent profiles, medicines, dose history, vitals, prescriptions, and saved videos.'}
+                </p>
+                ${modalState.error ? `<div class="auth-error">${escapeHtml(modalState.error)}</div>` : ''}
+                <div style="display:flex;gap:12px;margin-top:20px;">
+                  <button class="btn-pill btn-pill-ghost" style="flex:1;height:46px;" ${authState.busy ? 'disabled' : ''} data-action="close-modal">Cancel</button>
+                  <button class="btn-pill btn-pill-danger" style="flex:1;height:46px;" ${authState.busy ? 'disabled' : ''} data-action="delete-account-exec">${authState.busy ? 'Deleting…' : 'Delete permanently'}</button>
+                </div>
+              </div>
+            </div>
+          `;
         }
       }
 
@@ -4381,7 +5223,57 @@
           app.innerHTML = renderDoctorLinkView();
           return;
         }
-        if (!state.onboarded && !windowRole) {
+        if (authState.view === 'loading') {
+          destroyAllCharts();
+          app.innerHTML = renderLoadingScreen();
+          return;
+        }
+        if (authState.view === 'welcome') {
+          destroyAllCharts();
+          app.innerHTML = renderOnboarding();
+          return;
+        }
+        if (authState.view === 'family-auth') {
+          destroyAllCharts();
+          app.innerHTML = renderFamilyAuthScreen();
+          return;
+        }
+        if (authState.view === 'verify-email') {
+          destroyAllCharts();
+          app.innerHTML = renderVerifyEmailScreen();
+          return;
+        }
+        if (authState.view === 'forgot-password') {
+          destroyAllCharts();
+          app.innerHTML = renderForgotPasswordScreen();
+          return;
+        }
+        if (authState.view === 'reset-password') {
+          destroyAllCharts();
+          app.innerHTML = renderResetPasswordScreen();
+          return;
+        }
+        if (authState.view === 'create-household') {
+          destroyAllCharts();
+          app.innerHTML = renderCreateHouseholdScreen();
+          return;
+        }
+        if (authState.view === 'show-pairing') {
+          destroyAllCharts();
+          app.innerHTML = renderShowPairingCodeScreen();
+          return;
+        }
+        if (authState.view === 'parent-pin') {
+          destroyAllCharts();
+          app.innerHTML = renderParentPairingScreen();
+          return;
+        }
+        if (authState.view === 'auth-error') {
+          destroyAllCharts();
+          app.innerHTML = renderAuthErrorScreen();
+          return;
+        }
+        if (!authState.session || !authState.household) {
           destroyAllCharts();
           app.innerHTML = renderOnboarding();
           return;
@@ -4437,7 +5329,7 @@
           const hint = document.querySelector('.alarm-hint');
           if (hint && isFullscreenActive() && activeAlarm.audioStarted) hint.textContent = '';
         }
-        if (e.target.closest('#parent-greeting-hold') && state.parents.length > 1) {
+        if (e.target.closest('#parent-greeting-hold') && authState.view === 'app' && getActiveRole() === 'parent') {
           greetHoldTimer = setTimeout(() => {
             modalState = { type: 'device-switch' };
             renderOverlay();
@@ -4532,35 +5424,651 @@
         }
       });
 
+      async function submitParentPairingCode() {
+        if (!sb || authState.busy) return;
+        const code = String(authState.pinDigits || '').replace(/\D/g, '');
+        if (code.length !== 6) {
+          authState.error = 'Please enter all 6 digits.';
+          renderApp();
+          return;
+        }
+        authState.busy = true;
+        authState.error = null;
+        renderApp();
+        try {
+          const { data: sData } = await sb.auth.getSession();
+          if (!sData || !sData.session) {
+            const { error: anonErr } = await sb.auth.signInAnonymously();
+            if (anonErr) throw anonErr;
+          }
+          const { error } = await sb.rpc('join_household_with_code', {
+            code,
+            role: 'parent',
+            display_name: 'Parent phone'
+          });
+          if (error) throw error;
+          authState.pinDigits = '';
+          authState.error = null;
+          authState.justCreatedPairing = false;
+          authState.busy = false;
+          await refreshSessionAndRoute('SIGNED_IN');
+        } catch (err) {
+          authState.busy = false;
+          authState.error = (err && err.message) || 'Invalid or expired code. Please ask your family for a fresh 6-digit code.';
+          renderApp();
+        }
+      }
+
+      document.addEventListener('submit', async (e) => {
+        const form = e.target;
+        if (!form || !form.id) return;
+
+        if (form.id === 'auth-signin-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const email = (document.getElementById('auth-email') && document.getElementById('auth-email').value || '').trim();
+          const password = (document.getElementById('auth-password') && document.getElementById('auth-password').value) || '';
+          authState.pendingEmail = email;
+          if (!email || !password) {
+            authState.error = 'Please enter your email and password.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          authState.notice = null;
+          renderApp();
+          try {
+            const { data, error } = await sb.auth.signInWithPassword({ email, password });
+            if (error) {
+              if (/email not confirmed/i.test(error.message || '')) {
+                authState.busy = false;
+                authState.error = null;
+                authState.notice = null;
+                authState.view = 'verify-email';
+                renderApp();
+                return;
+              }
+              throw error;
+            }
+            if (data && data.user && !isSessionVerified(data.user)) {
+              authState.busy = false;
+              authState.view = 'verify-email';
+              renderApp();
+              return;
+            }
+            authState.busy = false;
+            await refreshSessionAndRoute('SIGNED_IN');
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not sign in.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'auth-signup-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const name = (document.getElementById('auth-name') && document.getElementById('auth-name').value || '').trim();
+          const email = (document.getElementById('auth-email') && document.getElementById('auth-email').value || '').trim();
+          const password = (document.getElementById('auth-password') && document.getElementById('auth-password').value) || '';
+          authState.pendingEmail = email;
+          if (!name) {
+            authState.error = 'Please enter your name.';
+            renderApp();
+            return;
+          }
+          if (!email) {
+            authState.error = 'Please enter a valid email address.';
+            renderApp();
+            return;
+          }
+          if (password.length < 6) {
+            authState.error = 'Password must be at least 6 characters.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          authState.notice = null;
+          renderApp();
+          try {
+            const { data, error } = await sb.auth.signUp({
+              email,
+              password,
+              options: {
+                data: { display_name: name },
+                emailRedirectTo: `${window.location.origin}${window.location.pathname}`
+              }
+            });
+            if (error) throw error;
+            if (data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+              authState.busy = false;
+              authState.authTab = 'signin';
+              authState.error = 'An account with this email already exists. Please sign in or reset your password.';
+              renderApp();
+              return;
+            }
+            authState.busy = false;
+            if (!data || !data.session) {
+              authState.error = null;
+              authState.notice = null;
+              authState.view = 'verify-email';
+              renderApp();
+              return;
+            }
+            await refreshSessionAndRoute('SIGNED_IN');
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not create account.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'auth-forgot-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const email = (document.getElementById('forgot-email') && document.getElementById('forgot-email').value || '').trim();
+          authState.pendingEmail = email;
+          if (!email) {
+            authState.error = 'Please enter your email address.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          authState.notice = null;
+          renderApp();
+          try {
+            const { error } = await sb.auth.resetPasswordForEmail(email, {
+              redirectTo: `${window.location.origin}${window.location.pathname}?type=recovery`
+            });
+            if (error) throw error;
+            authState.busy = false;
+            authState.notice = 'Reset email sent. Check your inbox and open the link to choose a new password.';
+            renderApp();
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not send reset email.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'auth-reset-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const p1 = (document.getElementById('reset-pass-1') && document.getElementById('reset-pass-1').value) || '';
+          const p2 = (document.getElementById('reset-pass-2') && document.getElementById('reset-pass-2').value) || '';
+          if (p1.length < 6) {
+            authState.error = 'Password must be at least 6 characters.';
+            renderApp();
+            return;
+          }
+          if (p1 !== p2) {
+            authState.error = 'Passwords do not match.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          renderApp();
+          try {
+            const { error } = await sb.auth.updateUser({ password: p1 });
+            if (error) throw error;
+            authState.recoveryPending = false;
+            authState.busy = false;
+            clearAuthUrlArtifacts();
+            await refreshSessionAndRoute('PASSWORD_UPDATED');
+            showToast('Password updated.');
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not update password.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'create-household-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const hhName = (document.getElementById('new-hh-name') && document.getElementById('new-hh-name').value || '').trim();
+          const dispName = (document.getElementById('new-hh-display') && document.getElementById('new-hh-display').value || '').trim();
+          if (!hhName || !dispName) {
+            authState.error = 'Please enter both a family name and your name.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          renderApp();
+          try {
+            const { data, error } = await sb.rpc('create_household', {
+              name: hhName,
+              display_name: dispName
+            });
+            if (error) throw error;
+            authState.justCreatedPairing = !!(data && data.pairing_code && !data.already_existed);
+            authState.busy = false;
+            await refreshSessionAndRoute('SIGNED_IN');
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not create household.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'join-family-form') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const code = String((document.getElementById('join-hh-code') && document.getElementById('join-hh-code').value) || '').replace(/\D/g, '');
+          const dispName = (document.getElementById('join-hh-display') && document.getElementById('join-hh-display').value || '').trim();
+          if (code.length !== 6) {
+            authState.error = 'Please enter the 6-digit pairing code.';
+            renderApp();
+            return;
+          }
+          if (!dispName) {
+            authState.error = 'Please enter your name.';
+            renderApp();
+            return;
+          }
+          authState.busy = true;
+          authState.error = null;
+          renderApp();
+          try {
+            const { data, error } = await sb.rpc('join_household_with_code', {
+              code,
+              role: 'family',
+              display_name: dispName
+            });
+            if (error) throw error;
+            authState.joinMode = false;
+            authState.justCreatedPairing = false;
+            authState.busy = false;
+            await refreshSessionAndRoute('SIGNED_IN');
+            showToast(`Joined ${(data && data.household_name) || 'family'}.`);
+          } catch (err) {
+            authState.busy = false;
+            authState.error = (err && err.message) || 'Could not join with that code.';
+            renderApp();
+          }
+          return;
+        }
+
+        if (form.id === 'change-password-form' && modalState && modalState.type === 'change-password') {
+          e.preventDefault();
+          if (!sb || authState.busy) return;
+          const p1 = (document.getElementById('cp-pass-1') && document.getElementById('cp-pass-1').value) || '';
+          const p2 = (document.getElementById('cp-pass-2') && document.getElementById('cp-pass-2').value) || '';
+          if (p1.length < 6) {
+            modalState.error = 'Password must be at least 6 characters.';
+            renderOverlay();
+            return;
+          }
+          if (p1 !== p2) {
+            modalState.error = 'Passwords do not match.';
+            renderOverlay();
+            return;
+          }
+          authState.busy = true;
+          modalState.error = null;
+          renderOverlay();
+          try {
+            const { error } = await sb.auth.updateUser({ password: p1 });
+            if (error) throw error;
+            authState.busy = false;
+            modalState = null;
+            renderOverlay();
+            showToast('Password updated.');
+          } catch (err) {
+            authState.busy = false;
+            if (modalState && modalState.type === 'change-password') {
+              modalState.error = (err && err.message) || 'Could not update password.';
+              renderOverlay();
+            }
+          }
+        }
+      });
+
       document.addEventListener('click', async (e) => {
         const target = e.target.closest('[data-action]');
         if (!target) return;
         const action = target.getAttribute('data-action');
 
         switch (action) {
-          case 'onboard-parent':
-            state.onboarded = true;
-            setActiveRole('parent');
-            parentScreen = 'home';
-            saveState(state);
-            recordParentHeartbeat(true);
+          case 'onboard-parent': {
+            if (!sb || authState.busy) return;
+            authState.busy = true;
+            authState.error = null;
             renderApp();
-            checkScheduleTick();
+            try {
+              const { data: sData } = await sb.auth.getSession();
+              if (!sData || !sData.session) {
+                const { error } = await sb.auth.signInAnonymously();
+                if (error) throw error;
+              }
+              authState.pinDigits = '';
+              authState.error = null;
+              authState.view = 'parent-pin';
+            } catch (err) {
+              authState.error = (err && err.message) || 'Could not start parent setup. Make sure anonymous sign-ins are enabled.';
+            } finally {
+              authState.busy = false;
+              renderApp();
+            }
             break;
+          }
 
           case 'onboard-family':
-            state.onboarded = true;
-            setActiveRole('family');
-            familyTab = 'today';
-            saveState(state);
+            authState.error = null;
+            authState.notice = null;
+            authState.authTab = 'signin';
+            authState.view = 'family-auth';
             renderApp();
             break;
+
+          case 'auth-back-welcome':
+            authState.error = null;
+            authState.notice = null;
+            authState.view = 'welcome';
+            renderApp();
+            break;
+
+          case 'auth-set-tab':
+            authState.authTab = target.getAttribute('data-tab') === 'signup' ? 'signup' : 'signin';
+            authState.error = null;
+            authState.notice = null;
+            renderApp();
+            break;
+
+          case 'auth-open-forgot': {
+            const emailEl = document.getElementById('auth-email');
+            if (emailEl && emailEl.value.trim()) authState.pendingEmail = emailEl.value.trim();
+            authState.error = null;
+            authState.notice = null;
+            authState.view = 'forgot-password';
+            renderApp();
+            break;
+          }
+
+          case 'auth-back-signin':
+            authState.error = null;
+            authState.notice = null;
+            authState.authTab = 'signin';
+            authState.view = 'family-auth';
+            renderApp();
+            break;
+
+          case 'auth-google': {
+            if (!sb || authState.busy) return;
+            authState.busy = true;
+            authState.error = null;
+            renderApp();
+            try {
+              const { error } = await sb.auth.signInWithOAuth({
+                provider: 'google',
+                options: { redirectTo: `${window.location.origin}${window.location.pathname}` }
+              });
+              if (error) throw error;
+            } catch (err) {
+              authState.busy = false;
+              authState.error = (err && err.message) || 'Could not start Google sign-in.';
+              renderApp();
+            }
+            break;
+          }
+
+          case 'auth-resend-verify': {
+            if (!sb || authState.busy) return;
+            const email = authState.pendingEmail || (authState.user && authState.user.email) || '';
+            if (!email) {
+              authState.view = 'family-auth';
+              renderApp();
+              return;
+            }
+            authState.busy = true;
+            authState.error = null;
+            authState.notice = null;
+            renderApp();
+            try {
+              const { error } = await sb.auth.resend({
+                type: 'signup',
+                email,
+                options: { emailRedirectTo: `${window.location.origin}${window.location.pathname}` }
+              });
+              if (error) throw error;
+              authState.notice = 'Verification email sent again. Check your inbox.';
+            } catch (err) {
+              authState.error = (err && err.message) || 'Could not resend verification email.';
+            } finally {
+              authState.busy = false;
+              renderApp();
+            }
+            break;
+          }
+
+          case 'auth-cancel-reset':
+            authState.recoveryPending = false;
+            authState.error = null;
+            clearAuthUrlArtifacts();
+            await refreshSessionAndRoute('CANCEL_RESET');
+            break;
+
+          case 'toggle-join-mode':
+            authState.joinMode = target.getAttribute('data-join') === '1';
+            authState.error = null;
+            renderApp();
+            break;
+
+          case 'continue-to-dashboard':
+            authState.justCreatedPairing = false;
+            authState.view = 'app';
+            renderApp();
+            break;
+
+          case 'copy-pairing-code': {
+            const code = (authState.household && authState.household.pairing_code) || '';
+            if (!code) return;
+            try {
+              await navigator.clipboard.writeText(code);
+              showToast(`Copied pairing code ${formatPairingCode(code)}`);
+            } catch (err) {
+              showToast(`Pairing code: ${formatPairingCode(code)}`);
+            }
+            break;
+          }
+
+          case 'regenerate-pairing-code': {
+            if (!sb || !authState.household || authState.busy) return;
+            authState.busy = true;
+            renderApp();
+            try {
+              const { data, error } = await sb.rpc('regenerate_pairing_code', {
+                household_id: authState.household.id
+              });
+              if (error) throw error;
+              if (data && data.pairing_code) {
+                authState.household.pairing_code = data.pairing_code;
+                authState.household.pairing_code_expires_at = data.pairing_code_expires_at || null;
+              }
+              showToast('New pairing code generated.');
+            } catch (err) {
+              showToast((err && err.message) || 'Could not generate a new pairing code.');
+            } finally {
+              authState.busy = false;
+              renderApp();
+            }
+            break;
+          }
+
+          case 'auth-back-welcome-parent':
+            if (authState.busy) return;
+            if (sb && authState.user && authState.user.is_anonymous && !authState.household) {
+              try { await sb.auth.signOut(); } catch (err) {}
+            }
+            resetClientSessionState();
+            authState.view = 'welcome';
+            renderApp();
+            break;
+
+          case 'pin-digit': {
+            if (authState.busy) return;
+            const d = target.getAttribute('data-digit') || '';
+            if (/^\d$/.test(d) && authState.pinDigits.length < 6) {
+              authState.pinDigits += d;
+              authState.error = null;
+              renderApp();
+            }
+            break;
+          }
+
+          case 'pin-clear':
+            if (authState.busy) return;
+            authState.pinDigits = '';
+            authState.error = null;
+            renderApp();
+            break;
+
+          case 'pin-back':
+            if (authState.busy) return;
+            authState.pinDigits = authState.pinDigits.slice(0, -1);
+            authState.error = null;
+            renderApp();
+            break;
+
+          case 'parent-pin-submit':
+            await submitParentPairingCode();
+            break;
+
+          case 'retry-auth-route':
+            authState.error = null;
+            authState.loading = true;
+            authState.view = 'loading';
+            renderApp();
+            await refreshSessionAndRoute('RETRY');
+            break;
+
+          case 'save-account-name': {
+            if (!sb || !authState.member || authState.busy) return;
+            const inp = document.getElementById('acc-display-name');
+            const name = (inp ? inp.value : '').trim();
+            if (!name) { showToast('Please enter your name.'); return; }
+            authState.busy = true;
+            try {
+              const { error } = await sb
+                .from('household_members')
+                .update({ display_name: name })
+                .eq('id', authState.member.id);
+              if (error) throw error;
+              authState.member.display_name = name;
+              try { await sb.auth.updateUser({ data: { display_name: name } }); } catch (err) {}
+              await loadHouseholdMembers();
+              showToast('Name updated.');
+            } catch (err) {
+              showToast((err && err.message) || 'Could not save name.');
+            } finally {
+              authState.busy = false;
+              renderApp();
+            }
+            break;
+          }
+
+          case 'open-change-password':
+            modalState = { type: 'change-password', error: null };
+            renderOverlay();
+            break;
+
+          case 'family-signout':
+            if (!sb || authState.busy) return;
+            authState.busy = true;
+            renderApp();
+            try { await sb.auth.signOut(); } catch (err) {}
+            resetClientSessionState();
+            renderOverlay();
+            renderApp();
+            break;
+
+          case 'confirm-parent-signout':
+            modalState = { type: 'confirm-parent-signout' };
+            renderOverlay();
+            break;
+
+          case 'parent-signout-exec': {
+            if (!sb || authState.busy) return;
+            authState.busy = true;
+            renderOverlay();
+            const mid = authState.member && authState.member.id;
+            const hid = authState.household && authState.household.id;
+            if (mid) {
+              try { localStorage.removeItem('careloop_device_choice_' + mid); } catch (err) {}
+            }
+            if (hid) {
+              try { localStorage.removeItem(getStateStorageKey(hid)); } catch (err) {}
+            }
+            try { await sb.auth.signOut(); } catch (err) {}
+            resetClientSessionState();
+            modalState = null;
+            renderOverlay();
+            renderApp();
+            break;
+          }
+
+          case 'confirm-delete-account':
+            modalState = { type: 'confirm-delete-account', error: null };
+            renderOverlay();
+            break;
+
+          case 'delete-account-exec': {
+            if (!sb || authState.busy) return;
+            authState.busy = true;
+            if (modalState) modalState.error = null;
+            renderOverlay();
+            const currentHid = authState.household && authState.household.id;
+            try {
+              const token = await getAuthAccessToken();
+              if (!token) throw new Error('Your session expired. Please sign in again and retry.');
+              const { data: delRpc, error: rpcErr } = await sb.rpc('delete_my_account_data');
+              if (rpcErr) throw rpcErr;
+              const deletedHids = (delRpc && Array.isArray(delRpc.deleted_household_ids)) ? delRpc.deleted_household_ids : [];
+              const apiRes = await callLocalApi(
+                '/api/delete-account',
+                { deleted_household_ids: deletedHids },
+                { Authorization: `Bearer ${token}` }
+              );
+              if (!apiRes || !apiRes.ok) {
+                throw new Error((apiRes && apiRes.error) || 'Could not remove login credentials on the server.');
+              }
+              const toClear = new Set(deletedHids);
+              if (currentHid) toClear.add(currentHid);
+              toClear.forEach((hid) => {
+                try { localStorage.removeItem(getStateStorageKey(hid)); } catch (err) {}
+              });
+              try { await sb.auth.signOut({ scope: 'local' }); } catch (err) {}
+              resetClientSessionState();
+              modalState = null;
+              renderOverlay();
+              renderApp();
+              showToast('Account permanently deleted.');
+            } catch (err) {
+              authState.busy = false;
+              if (modalState && modalState.type === 'confirm-delete-account') {
+                modalState.error = (err && err.message) || 'Could not delete account.';
+                renderOverlay();
+              }
+            }
+            break;
+          }
 
           case 'choose-device-parent': {
             const pid = target.getAttribute('data-parent-id') || null;
             state.deviceParentId = pid;
             state.deviceSelectionMade = true;
             saveState(state);
+            await persistDeviceParentSelection(pid);
             modalState = null;
             recordParentHeartbeat(true);
             renderOverlay();
@@ -4962,6 +6470,7 @@
               state.parents.push({ ...d });
             }
             saveState(state);
+            pushToSupabaseNow();
             modalState = null;
             renderOverlay();
             renderApp();
@@ -4997,6 +6506,7 @@
             if (selectedFamilyParentId === pid) selectedFamilyParentId = 'all';
             if (state.deviceParentId === pid) state.deviceParentId = state.parents[0] ? state.parents[0].id : null;
             saveState(state);
+            pushToSupabaseNow();
             modalState = null;
             renderOverlay();
             renderApp();
@@ -5060,38 +6570,6 @@
             showToast('Default frequency times updated.');
             break;
           }
-          case 'apply-family-code': {
-            const inp = document.getElementById('set-family-code');
-            const code = normalizeFamilyCode(inp ? inp.value : '');
-            state.familyCode = code;
-            lastSeenRemoteUpdatedAt = null;
-            saveState(state, false, true);
-            await pullFromSupabase(true);
-            renderApp();
-            showToast(`Connected to household ${code}`);
-            break;
-          }
-          case 'new-family-code': {
-            const code = randomFamilyCode();
-            state.familyCode = code;
-            lastSeenRemoteUpdatedAt = null;
-            saveState(state, false, false);
-            await pushToSupabaseNow();
-            renderApp();
-            showToast(`Created new household code ${code}`);
-            break;
-          }
-          case 'copy-role-link': {
-            const role = target.getAttribute('data-role') || 'parent';
-            const link = `${window.location.origin}${window.location.pathname}?role=${role}&code=${encodeURIComponent(getFamilyCode())}`;
-            try {
-              await navigator.clipboard.writeText(link);
-              showToast(`Copied ${role} link for ${getFamilyCode()}`);
-            } catch (err) {
-              showToast(link);
-            }
-            break;
-          }
         }
       });
 
@@ -5104,23 +6582,28 @@
           renderApp();
           return;
         }
-        if (pendingInlineMediaMigration && state.doseLogs) {
-          await migrateInlineMediaToIdb(state.doseLogs);
-          pendingInlineMediaMigration = false;
-        }
-        await preloadVisibleMedia();
-        await pullFromSupabase(true);
+        detectAuthUrlHints();
         renderApp();
-        renderOverlay();
-        if (pendingMigrationMessage) {
-          showToast(pendingMigrationMessage);
+
+        if (sb && sb.auth) {
+          sb.auth.onAuthStateChange((event) => {
+            if (event === 'INITIAL_SESSION') return;
+            if (event === 'TOKEN_REFRESHED' && authState.view === 'app') return;
+            if (event === 'PASSWORD_RECOVERY') {
+              authState.recoveryPending = true;
+            }
+            setTimeout(() => {
+              if (!doctorLinkView) {
+                refreshSessionAndRoute(event);
+              }
+            }, 0);
+          });
         }
-        if (state.onboarded && getActiveRole() === 'parent') {
-          recordParentHeartbeat(true);
-          checkScheduleTick();
-        }
+
+        await refreshSessionAndRoute('INITIAL');
+
         supaPollTimer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible' && authState.view === 'app') {
             pullFromSupabase(false);
           }
         }, 4500);

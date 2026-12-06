@@ -37,6 +37,7 @@ if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_key_here
 }
 
 const { getHealth, scanPrescription, find1mg } = require('./api/_gemini');
+const deleteAccountHandler = require('./api/delete-account');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -115,9 +116,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, getHealth());
     }
-    if (req.method === 'POST' && (pathname === '/api/scan-prescription' || pathname === '/api/find-1mg')) {
+    if (req.method === 'POST' && (pathname === '/api/scan-prescription' || pathname === '/api/find-1mg' || pathname === '/api/delete-account')) {
       let body;
       try { body = await readJsonBody(req); } catch (err) { return sendJson(res, err.statusCode || 400, { ok: false, error: err.message }); }
+      if (pathname === '/api/delete-account') {
+        const resShim = {
+          status(code) {
+            return {
+              json(payload) {
+                sendJson(res, code, payload);
+              }
+            };
+          }
+        };
+        return await deleteAccountHandler({ method: req.method, headers: req.headers, body }, resShim);
+      }
       const out = pathname === '/api/scan-prescription' ? await scanPrescription(body) : await find1mg(body);
       return sendJson(res, out.status, out.payload);
     }
