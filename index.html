@@ -174,20 +174,6 @@
     }
     .parent-date { font-size: 18px; color: var(--ink-secondary); margin: 0 0 28px; }
 
-    .demo-banner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 18px;
-      border-radius: var(--radius-pill);
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-size: 15px;
-      font-weight: 500;
-      margin-bottom: 20px;
-    }
-
     .hero-surface {
       background: var(--surface);
       border-radius: var(--radius-surface);
@@ -624,14 +610,13 @@
          1. CONSTANTS, DATE HELPERS & INDEXEDDB MEDIA STORE
       ========================================================= */
       const STORAGE_KEY = 'careloop_data';
-      const DATA_VERSION = 2;
+      const DATA_VERSION = 3;
       const IDB_NAME = 'careloop_media';
       const IDB_STORE = 'media';
       const MAX_VIDEO_SECONDS = 6;
       const SUPABASE_URL = 'https://kvwrwbdfuiltikxfkzqi.supabase.co';
       const SUPABASE_KEY = 'sb_publishable_rH6E5nk9MPn2e2oXJRySKQ_RvWjDj8o';
       const SUPABASE_BUCKET = 'careloop-media';
-      const DEFAULT_FAMILY_CODE = 'SHARMA';
       const PARENT_COLORS = ['#1F4D45', '#8A5A44', '#3D5A80', '#6B5B7B', '#5A6F52', '#8C6D46'];
       const PILL_SWATCHES = ['#F3F2EE', '#D8E5DF', '#EBD4D8', '#EAE0CC', '#D8E2EC', '#E3DFEC'];
       const DEFAULT_FREQ_TIMES = {
@@ -828,204 +813,25 @@
       }
 
       /* =========================================================
-         2. SEED DATA GENERATOR & V1 -> V2 MIGRATION
+         2. EMPTY STATE & DATA MIGRATION
       ========================================================= */
-      function createRng(seed) {
-        let a = seed >>> 0;
-        return function () {
-          a |= 0;
-          a = (a + 0x6D2B79F5) | 0;
-          let t = Math.imul(a ^ (a >>> 15), 1 | a);
-          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-        };
-      }
-
-      function generateSeedData() {
-        const rng = createRng(20261129);
-        const now = Date.now();
-        const parents = [
-          {
-            id: 'parent-papa',
-            nickname: 'Papa',
-            name: 'Ramesh Sharma',
-            age: 68,
-            conditions: ['Hypertension', 'Type 2 Diabetes'],
-            language: 'en',
-            color: '#1F4D45',
-            doctorName: 'Dr. Arvind Mehta',
-            doctorPhone: '+91 98000 11223',
-            phone: '+91 98111 22334',
-            lastActiveAt: now - 2 * 3600000,
-            inactivityHours: 12,
-            inactivityAlertedForActiveAt: null
-          },
-          {
-            id: 'parent-mummy',
-            nickname: 'Mummy',
-            name: 'Sunita Sharma',
-            age: 64,
-            conditions: ['Hypothyroidism'],
-            language: 'en',
-            color: '#8A5A44',
-            doctorName: 'Dr. Kavita Rao',
-            doctorPhone: '+91 98000 44556',
-            phone: '+91 98111 55667',
-            lastActiveAt: now - 3 * 3600000,
-            inactivityHours: 12,
-            inactivityAlertedForActiveAt: null
-          }
-        ];
-
-        const meds = [
-          { id: 'med-metformin', parentId: 'parent-papa', name: 'Metformin', genericName: 'Metformin', dose: '500mg', times: ['08:00', '20:00'], food: 'after', color: '#F3F2EE', shape: 'round', photoRequired: true, stock: 24, source: 'manual', endDate: null },
-          { id: 'med-amlodipine', parentId: 'parent-papa', name: 'Amlodipine', genericName: 'Amlodipine', dose: '5mg', times: ['09:00'], food: 'after', color: '#F3F2EE', shape: 'round', photoRequired: true, stock: 4, source: 'manual', endDate: null },
-          { id: 'med-atorvastatin', parentId: 'parent-papa', name: 'Atorvastatin', genericName: 'Atorvastatin', dose: '10mg', times: ['21:00'], food: 'after', color: '#EBD4D8', shape: 'oval', photoRequired: false, stock: 28, source: 'manual', endDate: null },
-          { id: 'med-thyronorm', parentId: 'parent-mummy', name: 'Thyronorm', genericName: 'Levothyroxine', dose: '50mcg', times: ['07:00'], food: 'before', color: '#EAE0CC', shape: 'round', photoRequired: true, stock: 40, source: 'manual', endDate: null }
-        ];
-
-        const skipReasons = ['Not feeling well', 'Not at home', 'Medicine finished'];
-        const doseLogs = [];
-        const escalations = [];
-
-        for (let daysAgo = 30; daysAgo >= 1; daysAgo--) {
-          const dateStr = shiftLocalDate(daysAgo);
-          meds.forEach((med) => {
-            med.times.forEach((time) => {
-              const r = rng();
-              let status;
-              let reason = '';
-              const threshold = med.parentId === 'parent-mummy' ? 0.91 : 0.885;
-              if (r < threshold) {
-                status = med.photoRequired ? 'taken_photo' : 'taken';
-              } else if (r < 0.95) {
-                status = 'skipped';
-                reason = skipReasons[Math.floor(rng() * skipReasons.length)];
-              } else {
-                status = 'missed';
-              }
-              const [hh, mm] = time.split(':').map(Number);
-              const capDate = new Date(dateStr + 'T12:00:00');
-              capDate.setHours(hh, mm + Math.floor(rng() * 12), 0, 0);
-
-              doseLogs.push({
-                id: uuid(),
-                parentId: med.parentId,
-                medicineId: med.id,
-                date: dateStr,
-                scheduledTime: time,
-                status,
-                reason,
-                videoKey: null,
-                posterKey: null,
-                capturedAt: status.startsWith('taken') ? capDate.getTime() : null,
-                captureSource: status === 'taken_photo' ? 'live_camera' : null,
-                photoHash: null,
-                reuseFlag: false,
-                snoozeCount: 0
-              });
-
-              if (status === 'missed' && daysAgo <= 7) {
-                const escTime1 = new Date(capDate.getTime() + 30 * 60000);
-                const escTime2 = new Date(capDate.getTime() + 60 * 60000);
-                escalations.push({
-                  id: uuid(),
-                  parentId: med.parentId,
-                  time: escTime1.getTime(),
-                  message: `No response for 30 min (${med.name}) · WhatsApp alert sent to Rahul`,
-                  type: 'whatsapp'
-                });
-                escalations.push({
-                  id: uuid(),
-                  parentId: med.parentId,
-                  time: escTime2.getTime(),
-                  message: `Missed (${med.name}) · Auto-call placed to Rahul`,
-                  type: 'call'
-                });
-              }
-            });
-          });
-        }
-
-        const vitals = [];
-        for (let daysAgo = 30; daysAgo >= 1; daysAgo--) {
-          const dateStr = shiftLocalDate(daysAgo);
-          const drift = daysAgo <= 7 ? (8 - daysAgo) * 1.4 : 0;
-          const sys = Math.round(126 + rng() * 11 + drift);
-          const dia = Math.round(80 + rng() * 7 + drift * 0.5);
-          vitals.push({
-            id: uuid(),
-            parentId: 'parent-papa',
-            type: 'bp',
-            systolic: sys,
-            diastolic: dia,
-            value: null,
-            context: null,
-            time: new Date(dateStr + 'T08:35:00').getTime()
-          });
-          if (daysAgo % 2 === 0 || daysAgo <= 7) {
-            vitals.push({
-              id: uuid(),
-              parentId: 'parent-papa',
-              type: 'sugar',
-              systolic: null,
-              diastolic: null,
-              value: Math.round(106 + rng() * 32),
-              context: 'fasting',
-              time: new Date(dateStr + 'T07:45:00').getTime()
-            });
-          }
-
-          // Mummy vitals
-          if (daysAgo % 2 === 0) {
-            vitals.push({
-              id: uuid(),
-              parentId: 'parent-mummy',
-              type: 'bp',
-              systolic: Math.round(118 + rng() * 12),
-              diastolic: Math.round(76 + rng() * 8),
-              value: null,
-              context: null,
-              time: new Date(dateStr + 'T08:15:00').getTime()
-            });
-          }
-          if (daysAgo % 3 === 0) {
-            vitals.push({
-              id: uuid(),
-              parentId: 'parent-mummy',
-              type: 'sugar',
-              systolic: null,
-              diastolic: null,
-              value: Math.round(90 + rng() * 18),
-              context: 'fasting',
-              time: new Date(dateStr + 'T07:30:00').getTime()
-            });
-          }
-        }
-
-        escalations.sort((a, b) => b.time - a.time);
-
+      function createEmptyState() {
         return {
           dataVersion: DATA_VERSION,
+          familyCode: randomFamilyCode(),
           onboarded: false,
           role: 'parent',
           language: 'en',
           deviceParentId: null,
           deviceSelectionMade: false,
-          parents,
-          contacts: [
-            { id: 'c-rahul', name: 'Rahul', relation: 'Son', phone: '+91 90000 00001', primary: true },
-            { id: 'c-priya', name: 'Priya', relation: 'Daughter', phone: '+91 90000 00002', primary: false }
-          ],
-          medicines: meds,
-          doseLogs,
-          vitals,
-          escalations,
+          parents: [],
+          contacts: [],
+          medicines: [],
+          doseLogs: [],
+          vitals: [],
+          escalations: [],
           prescriptions: [],
           settings: {
-            demoMode: false,
-            demoTargetAt: null,
-            demoMedicineId: null,
             freqTimes: JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
           }
         };
@@ -1055,30 +861,41 @@
         if (changed) saveState(state, true);
       }
 
+      function sanitizeEscalationMessage(msg) {
+        const text = String(msg || '');
+        if (!text) return '';
+        const noResp = text.match(/^(No response for 30 min\s*\([^)]+\))/i);
+        if (noResp) return noResp[1];
+        const missed = text.match(/^(?:Dose\s+)?Missed\s*(\([^)]+\))/i);
+        if (missed) return `Dose missed ${missed[1]}`;
+        return text
+          .replace(/\s*·\s*WhatsApp alert sent to .*$/i, '')
+          .replace(/\s*·\s*Auto-call placed to .*$/i, '')
+          .replace(/^Missed\b/i, 'Dose missed');
+      }
+
       function migrateV1ToV2(oldData) {
         const clone = JSON.parse(JSON.stringify(oldData));
-        const p = clone.parent || { name: 'Ramesh Sharma', age: 68, conditions: ['Hypertension', 'Type 2 Diabetes'] };
-        const pId = 'parent-papa';
-        const firstName = (p.name || 'Papa').split(' ')[0];
+        const p = clone.parent || null;
         const parents = Array.isArray(clone.parents) && clone.parents.length
           ? clone.parents
-          : [{
-              id: pId,
-              nickname: firstName === 'Ramesh' ? 'Papa' : firstName,
-              name: p.name || 'Ramesh Sharma',
-              age: p.age || 68,
+          : (p && p.name ? [{
+              id: uuid(),
+              nickname: p.name.split(' ')[0],
+              name: p.name,
+              age: p.age || 65,
               conditions: Array.isArray(p.conditions) ? p.conditions : [],
               language: clone.language || 'en',
               color: '#1F4D45',
-              doctorName: 'Dr. Arvind Mehta',
-              doctorPhone: '+91 98000 11223',
-              phone: '+91 98111 22334',
-              lastActiveAt: Date.now() - 2 * 3600000,
+              doctorName: '',
+              doctorPhone: '',
+              phone: '',
+              lastActiveAt: Date.now(),
               inactivityHours: 12,
               inactivityAlertedForActiveAt: null
-            }];
+            }] : []);
 
-        const fallbackPid = parents[0].id;
+        const fallbackPid = parents[0] ? parents[0].id : null;
         const meds = (clone.medicines || []).map((m) => ({
           genericName: null,
           source: 'manual',
@@ -1100,31 +917,77 @@
         }));
 
         const migrated = {
-          dataVersion: DATA_VERSION,
+          dataVersion: 2,
           onboarded: !!clone.onboarded,
           role: clone.role || 'parent',
-          language: clone.language || parents[0].language || 'en',
+          language: clone.language || (parents[0] && parents[0].language) || 'en',
           deviceParentId: clone.deviceParentId !== undefined ? clone.deviceParentId : fallbackPid,
-          deviceSelectionMade: clone.deviceSelectionMade !== undefined ? clone.deviceSelectionMade : true,
+          deviceSelectionMade: clone.deviceSelectionMade !== undefined ? clone.deviceSelectionMade : !!fallbackPid,
           parents,
-          contacts: Array.isArray(clone.contacts) && clone.contacts.length ? clone.contacts : [
-            { id: 'c-rahul', name: 'Rahul', relation: 'Son', phone: '+91 90000 00001', primary: true }
-          ],
+          contacts: Array.isArray(clone.contacts) ? clone.contacts : [],
           medicines: meds,
           doseLogs: logs,
           vitals,
           escalations,
           prescriptions: Array.isArray(clone.prescriptions) ? clone.prescriptions : [],
           settings: {
-            demoMode: false,
-            demoTargetAt: null,
-            demoMedicineId: null,
             ...(clone.settings || {}),
             freqTimes: (clone.settings && clone.settings.freqTimes) || JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES))
           }
         };
         delete migrated.parent;
         return migrated;
+      }
+
+      function migrateToV3(oldData) {
+        let base = oldData && typeof oldData === 'object' ? oldData : createEmptyState();
+        if (!base.dataVersion || base.dataVersion < 2) {
+          base = migrateV1ToV2(base);
+        }
+        const clone = JSON.parse(JSON.stringify(base));
+        const seededParentIds = new Set();
+        (clone.parents || []).forEach((p) => {
+          if ((p.id === 'parent-papa' && p.name === 'Ramesh Sharma') ||
+              (p.id === 'parent-mummy' && p.name === 'Sunita Sharma')) {
+            seededParentIds.add(p.id);
+          }
+        });
+        const parents = (clone.parents || []).filter((p) => !seededParentIds.has(p.id));
+        const seededContactIds = new Set(['c-rahul', 'c-priya']);
+        const contacts = (clone.contacts || []).filter((c) => {
+          if (seededContactIds.has(c.id) && (c.phone === '+91 90000 00001' || c.phone === '+91 90000 00002')) return false;
+          return true;
+        });
+        const meds = (clone.medicines || []).filter((m) => !seededParentIds.has(m.parentId));
+        const logs = (clone.doseLogs || []).filter((l) => !seededParentIds.has(l.parentId));
+        const vitals = (clone.vitals || []).filter((v) => !seededParentIds.has(v.parentId));
+        const escalations = (clone.escalations || [])
+          .filter((e) => !seededParentIds.has(e.parentId))
+          .map((e) => ({ ...e, message: sanitizeEscalationMessage(e.message) }));
+        const prescriptions = (clone.prescriptions || []).filter((rx) => !seededParentIds.has(rx.parentId));
+
+        const settings = { ...(clone.settings || {}) };
+        delete settings.demoMode;
+        delete settings.demoTargetAt;
+        delete settings.demoMedicineId;
+        if (!settings.freqTimes) settings.freqTimes = JSON.parse(JSON.stringify(DEFAULT_FREQ_TIMES));
+
+        return {
+          ...clone,
+          dataVersion: DATA_VERSION,
+          familyCode: (!clone.familyCode || clone.familyCode === 'SHARMA') ? randomFamilyCode() : clone.familyCode,
+          onboarded: parents.length ? !!clone.onboarded : false,
+          deviceParentId: parents.some((p) => p.id === clone.deviceParentId) ? clone.deviceParentId : null,
+          deviceSelectionMade: parents.length > 1 ? !!clone.deviceSelectionMade : false,
+          parents,
+          contacts,
+          medicines: meds,
+          doseLogs: logs,
+          vitals,
+          escalations,
+          prescriptions,
+          settings
+        };
       }
 
       let pendingMigrationMessage = null;
@@ -1134,9 +997,9 @@
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (!raw) {
-            const seed = generateSeedData();
-            saveState(seed, true);
-            return seed;
+            const empty = createEmptyState();
+            saveState(empty, true, true);
+            return empty;
           }
           const parsed = JSON.parse(raw);
           if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.medicines) || !Array.isArray(parsed.doseLogs)) {
@@ -1144,26 +1007,27 @@
           }
           if (parsed.dataVersion !== DATA_VERSION) {
             try {
-              const migrated = migrateV1ToV2(parsed);
+              const migrated = migrateToV3(parsed);
               localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
-              pendingInlineMediaMigration = true;
+              if (migrated.doseLogs.some((l) => l.video || l.videoPoster || l.photo)) {
+                pendingInlineMediaMigration = true;
+              }
               return migrated;
             } catch (migErr) {
               pendingMigrationMessage = 'Could not migrate older data; keeping existing records.';
               return parsed;
             }
           }
-          // Check if any inline media remains
           if (parsed.doseLogs.some((l) => l.video || l.videoPoster || l.photo)) {
             pendingInlineMediaMigration = true;
           }
           return parsed;
         } catch (err) {
-          const seed = generateSeedData();
+          const empty = createEmptyState();
           try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(empty));
           } catch (e) {}
-          return seed;
+          return empty;
         }
       }
 
@@ -1202,11 +1066,14 @@
           const c = (p.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
           if (c) return c;
         } catch (e) {}
-        return (state && state.familyCode) ? state.familyCode : DEFAULT_FAMILY_CODE;
+        if (state && state.familyCode) return state.familyCode;
+        const generated = randomFamilyCode();
+        if (state) state.familyCode = generated;
+        return generated;
       }
 
       function normalizeFamilyCode(raw) {
-        return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || DEFAULT_FAMILY_CODE;
+        return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || randomFamilyCode();
       }
 
       function randomFamilyCode() {
@@ -1323,11 +1190,9 @@
 
           if (remoteTs > localTs || isInitial && !localTs) {
             const prevVideoIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
-            state = rData;
+            state = rData.dataVersion !== DATA_VERSION ? migrateToV3(rData) : rData;
             state.familyCode = code;
             saveState(state, true, true);
-            demoTargetAt = (state.settings && state.settings.demoTargetAt) || null;
-            demoMedicineId = (state.settings && state.settings.demoMedicineId) || null;
 
             if (!isInitial && getActiveRole() === 'family' && state.onboarded) {
               const freshVideo = (state.doseLogs || []).find((l) => l.status === 'taken_video' && !prevVideoIds.has(l.id));
@@ -1367,18 +1232,16 @@
           emergency: 'Emergency',
           nextMedicine: 'Next medicine',
           allDoneToday: 'All medicines taken today',
+          noMedicinesYet: 'No medicines scheduled yet',
           tomorrowAt: 'Tomorrow at',
           dueNow: 'Due now',
           scheduledAt: 'Scheduled at',
-          demoCountdown: 'Demo alarm in',
-          seconds: 's',
           foodBefore: 'Before food',
           foodAfter: 'After food',
           foodWith: 'With food',
           logVitals: 'Log blood pressure or sugar',
           callFamily: 'Call family',
           todaysDoses: "Today's doses",
-          switchToFamily: 'Switch to Family mode',
           status_taken_photo: 'Verified',
           status_taken_video: 'Video sent',
           status_taken: 'Taken',
@@ -1442,18 +1305,16 @@
           emergency: 'आपातकाल',
           nextMedicine: 'अगली दवा',
           allDoneToday: 'आज की सभी दवाइयाँ हो गई हैं',
+          noMedicinesYet: 'अभी कोई दवा निर्धारित नहीं है',
           tomorrowAt: 'कल',
           dueNow: 'अभी लेनी है',
           scheduledAt: 'समय',
-          demoCountdown: 'डेमो अलार्म',
-          seconds: 'से.',
           foodBefore: 'भोजन से पहले',
           foodAfter: 'भोजन के बाद',
           foodWith: 'भोजन के साथ',
           logVitals: 'ब्लड प्रेशर या शुगर दर्ज करें',
           callFamily: 'परिवार को कॉल करें',
           todaysDoses: 'आज की दवाइयाँ',
-          switchToFamily: 'फैमिली मोड में जाएं',
           status_taken_photo: 'सत्यापित',
           status_taken_video: 'वीडियो भेजा गया',
           status_taken: 'ली गई',
@@ -1631,8 +1492,6 @@
       function handleRemoteSync(msg) {
         const prevIds = new Set((state.doseLogs || []).filter((l) => l.status === 'taken_video').map((l) => l.id));
         state = loadState();
-        demoTargetAt = (state.settings && state.settings.demoTargetAt) || null;
-        demoMedicineId = (state.settings && state.settings.demoMedicineId) || null;
 
         if (getActiveRole() === 'family' && state.onboarded) {
           if (msg && msg.type === 'DOSE_VIDEO_SENT') {
@@ -1674,8 +1533,6 @@
 
       let activeAlarm = null;
       const alarmTracking = {};
-      let demoTargetAt = (state.settings && state.settings.demoTargetAt) || null;
-      let demoMedicineId = (state.settings && state.settings.demoMedicineId) || null;
 
       let cameraState = {
         active: false, facingMode: 'environment', stream: null, recording: false, recorder: null,
@@ -1760,13 +1617,14 @@
           l.status !== 'snoozed' &&
           (!parentIdFilter || parentIdFilter === 'all' || l.parentId === parentIdFilter)
         );
-        if (!relevant.length) return 100;
+        if (!relevant.length) return null;
         const taken = relevant.filter((l) => l.status.startsWith('taken')).length;
         return Math.round((taken / relevant.length) * 100);
       }
 
       function addEscalation(message, type, parentId) {
-        state.escalations.unshift({ id: uuid(), parentId: parentId || state.parents[0].id, time: Date.now(), message, type });
+        const fallbackPid = state.parents[0] ? state.parents[0].id : null;
+        state.escalations.unshift({ id: uuid(), parentId: parentId || fallbackPid, time: Date.now(), message, type });
         saveState(state);
       }
 
@@ -1800,7 +1658,7 @@
                 id: uuid(),
                 parentId: p.id,
                 time: now,
-                message: `${parentDisplayName(p)} inactive for ${hrs} h · Inactivity alert triggered`,
+                message: `${parentDisplayName(p)} inactive for ${hrs} h`,
                 type: 'inactivity'
               });
               added = true;
@@ -1958,7 +1816,7 @@
       /* =========================================================
          8. ALARM SCHEDULER, QUEUE & ESCALATION ENGINE
       ========================================================= */
-      function openAlarmForDose(med, dateStr, scheduledTime, isDemo) {
+      function openAlarmForDose(med, dateStr, scheduledTime) {
         if (activeAlarm || confirmationState) return;
         const key = getDoseKey(med.id, dateStr, scheduledTime);
         if (!alarmTracking[key]) {
@@ -1979,8 +1837,7 @@
           audioCtx: null,
           chimeTimer: null,
           wakeLock: null,
-          skipSheetOpen: false,
-          isDemo: !!isDemo
+          skipSheetOpen: false
         };
 
         document.body.style.overflow = 'hidden';
@@ -2005,29 +1862,6 @@
       function checkScheduleTick() {
         if (doctorLinkView) return;
         const now = Date.now();
-        const today = todayLocal();
-        const contact = primaryContact();
-
-        if (state.settings && state.settings.demoMode && demoTargetAt && now >= demoTargetAt) {
-          if (getActiveRole() === 'parent' && state.onboarded && (state.deviceSelectionMade || state.parents.length === 1)) {
-            const devFilter = state.deviceParentId;
-            const med = state.medicines.find((m) => (!devFilter || m.parentId === devFilter) && m.id === demoMedicineId)
-              || state.medicines.find((m) => !devFilter || m.parentId === devFilter)
-              || state.medicines[0];
-            if (med) {
-              const nowDate = new Date();
-              const demoTime = String(nowDate.getHours()).padStart(2, '0') + ':' + String(nowDate.getMinutes()).padStart(2, '0');
-              demoTargetAt = null;
-              state.settings.demoMode = false;
-              state.settings.demoTargetAt = null;
-              state.settings.demoMedicineId = null;
-              saveState(state);
-              openAlarmForDose(med, today, demoTime, true);
-              renderApp();
-              return;
-            }
-          }
-        }
 
         const schedule = getTodaysSchedule('all');
         const dueCandidates = [];
@@ -2049,7 +1883,7 @@
               status: 'missed',
               reason: 'No response within 60 minutes'
             });
-            addEscalation(`Missed (${parentDisplayName(item.parent)} · ${item.medicine.name}) · Auto-call placed to ${contact.name}`, 'call', item.parentId);
+            addEscalation(`Dose missed (${parentDisplayName(item.parent)} · ${item.medicine.name})`, 'missed', item.parentId);
             if (activeAlarm && activeAlarm.medicineId === item.medicine.id && activeAlarm.scheduledTime === item.scheduledTime) {
               closeAlarmOverlay();
             }
@@ -2059,7 +1893,7 @@
 
           if (elapsed >= 30 * 60000 && !tr.esc30Sent) {
             tr.esc30Sent = true;
-            addEscalation(`No response for 30 min (${parentDisplayName(item.parent)} · ${item.medicine.name}) · WhatsApp alert sent to ${contact.name}`, 'whatsapp', item.parentId);
+            addEscalation(`No response for 30 min (${parentDisplayName(item.parent)} · ${item.medicine.name})`, 'no_response', item.parentId);
             renderApp();
           }
 
@@ -2076,23 +1910,13 @@
         // Open one alarm at a time, in order
         if (!activeAlarm && !confirmationState && dueCandidates.length) {
           const nextDue = dueCandidates[0];
-          openAlarmForDose(nextDue.medicine, nextDue.date, nextDue.scheduledTime, false);
+          openAlarmForDose(nextDue.medicine, nextDue.date, nextDue.scheduledTime);
         }
 
         evaluateInactivityEscalations();
       }
 
       setInterval(checkScheduleTick, 15000);
-      setInterval(() => {
-        if (state.settings && state.settings.demoMode && demoTargetAt) {
-          if (Date.now() >= demoTargetAt && getActiveRole() === 'parent' && state.onboarded) {
-            checkScheduleTick();
-          } else if (getActiveRole() === 'parent' && !activeAlarm) {
-            const el = document.getElementById('demo-countdown-val');
-            if (el) el.textContent = Math.max(0, Math.ceil((demoTargetAt - Date.now()) / 1000)) + t('seconds');
-          }
-        }
-      }, 1000);
       setInterval(() => recordParentHeartbeat(true), 5 * 60000);
       setInterval(() => {
         if (getActiveRole() === 'family' && state.onboarded && familyTab === 'today') {
@@ -2106,7 +1930,8 @@
       ========================================================= */
       function upsertDoseLog(medicineId, dateStr, scheduledTime, fields) {
         const med = state.medicines.find((m) => m.id === medicineId);
-        const parentId = (fields && fields.parentId) || (med && med.parentId) || state.parents[0].id;
+        const fallbackPid = state.parents[0] ? state.parents[0].id : null;
+        const parentId = (fields && fields.parentId) || (med && med.parentId) || fallbackPid;
         const idx = state.doseLogs.findIndex((l) => l.medicineId === medicineId && l.date === dateStr && l.scheduledTime === scheduledTime);
         if (idx >= 0) {
           state.doseLogs[idx] = { ...state.doseLogs[idx], parentId, ...fields };
@@ -2554,7 +2379,6 @@
         const parentId = modalState.parentId;
         modalState.step = 'reading';
         modalState.error = null;
-        modalState.detail = null;
         renderOverlay();
 
         try {
@@ -2580,7 +2404,6 @@
           if (!resp.ok || !resp.result) {
             modalState.step = 'upload';
             modalState.error = resp.error || 'Could not read prescription. Please try another photo.';
-            modalState.detail = resp.detail || null;
             renderOverlay();
             return;
           }
@@ -2636,7 +2459,7 @@
           renderOverlay();
         } catch (err) {
           modalState.step = 'upload';
-          modalState.error = err.message || 'Start CareLoop with: node server.js';
+          modalState.error = err.message || 'Could not read prescription. Please try again.';
           renderOverlay();
         }
       }
@@ -2671,7 +2494,7 @@
           if (!resp.ok) {
             modalState = null;
             renderOverlay();
-            showToast(resp.error + (resp.detail ? ` (${resp.detail})` : '') || 'Could not search 1mg right now.');
+            showToast(resp.error || 'Could not search 1mg right now.');
             return;
           }
           if (!resp.fallback) {
@@ -2691,8 +2514,7 @@
             productName: resp.product_name,
             query: resp.query || null,
             fallback: !!resp.fallback,
-            reason: resp.reason || null,
-            detail: resp.detail || null
+            reason: resp.reason || null
           };
           renderOverlay();
         } catch (err) {
@@ -2713,7 +2535,7 @@
           const ml = logs.filter((l) => l.medicineId === med.id);
           const taken = ml.filter((l) => l.status.startsWith('taken')).length;
           const videoCount = ml.filter((l) => l.status === 'taken_video' || l.status === 'taken_photo').length;
-          const adh = ml.length ? Math.round((taken / ml.length) * 100) : 100;
+          const adh = ml.length ? Math.round((taken / ml.length) * 100) : null;
           return { med, adh, total: ml.length, taken, videoCount };
         });
 
@@ -2831,14 +2653,14 @@
                 </tr>
               </thead>
               <tbody>
-                ${m.medRows.map((r) => `
+                ${m.medRows.length ? m.medRows.map((r) => `
                   <tr style="border-bottom:1px solid rgba(15,23,42,0.06);">
                     <td style="padding:8px 4px;"><strong>${escapeHtml(r.med.name)}</strong> ${escapeHtml(r.med.dose)}</td>
                     <td style="padding:8px 4px;">${escapeHtml((r.med.times || []).map(formatTime12).join(', ') || 'As needed')} (${foodTextEn(r.med.food)})</td>
-                    <td style="padding:8px 4px;">${r.adh}% (${r.taken}/${r.total})</td>
+                    <td style="padding:8px 4px;">${r.adh === null ? '--' : `${r.adh}% (${r.taken}/${r.total})`}</td>
                     <td style="padding:8px 4px;">${r.videoCount}</td>
                   </tr>
-                `).join('')}
+                `).join('') : `<tr><td colspan="4" style="padding:10px 4px;color:#5B6474;">No medicines added yet.</td></tr>`}
               </tbody>
             </table>
             <div style="font-size:13px;margin-bottom:18px;">
@@ -2980,7 +2802,6 @@
             <div class="onboarding-actions">
               <button class="btn-primary-lg" data-action="onboard-parent">I'm the parent</button>
               <button class="btn-secondary-lg" data-action="onboard-family">I'm family</button>
-              <button class="text-link-muted" style="margin-top:8px;" data-action="try-demo">Try the demo (Papa &amp; Mummy)</button>
             </div>
           </main>
         `;
@@ -3085,12 +2906,14 @@
         const isShared = !state.deviceParentId && state.parents.length > 1;
         const devFilter = state.deviceParentId || 'all';
         const sched = getTodaysSchedule(devFilter);
+        const hasDeviceMeds = state.medicines.some((m) => devFilter === 'all' || m.parentId === devFilter);
         const next = getNextDoseInfo();
         const now = Date.now();
-        const demoRem = (state.settings.demoMode && demoTargetAt) ? Math.max(0, Math.ceil((demoTargetAt - now) / 1000)) : null;
 
         let dosesHtml = '';
-        if (isShared) {
+        if (!sched.length) {
+          dosesHtml = `<p class="parent-date" style="margin:8px 0 0;">${t('noMedicinesYet')}</p>`;
+        } else if (isShared) {
           dosesHtml = state.parents.map((p) => {
             const pSched = sched.filter((s) => s.parentId === p.id);
             if (!pSched.length) return '';
@@ -3112,13 +2935,6 @@
             <h1 class="parent-greeting" id="parent-greeting-hold">${escapeHtml(getParentGreeting())}</h1>
             <p class="parent-date">${escapeHtml(getParentDateFormatted())}</p>
 
-            ${demoRem !== null ? `
-              <div class="demo-banner">
-                <span>${t('demoCountdown')}</span>
-                <span id="demo-countdown-val" class="tnum">${demoRem}${t('seconds')}</span>
-              </div>
-            ` : ''}
-
             <section class="hero-surface">
               <p class="hero-eyebrow">${next && isShared ? `${escapeHtml(parentDisplayName(next.parent))} · ` : ''}${t('nextMedicine')}</p>
               ${next ? `
@@ -3133,7 +2949,7 @@
                   <span>${next.tomorrow ? t('tomorrowAt') : (next.isDue ? t('dueNow') : t('scheduledAt'))}</span>
                   <span>${formatTime12(next.time)}</span>
                 </div>
-              ` : `<p class="hero-med-meta">${t('allDoneToday')}</p>`}
+              ` : `<p class="hero-med-meta">${hasDeviceMeds ? t('allDoneToday') : t('noMedicinesYet')}</p>`}
             </section>
 
             <div class="parent-action-stack">
@@ -3145,11 +2961,6 @@
               <h3 class="section-heading-parent">${t('todaysDoses')}</h3>
               ${dosesHtml}
             </section>
-
-            <div class="parent-footer-switch">
-              <button class="text-link-muted" data-action="switch-role" data-role="family">${t('switchToFamily')}</button>
-              <a class="text-link-muted" href="?role=family&code=${encodeURIComponent(getFamilyCode())}" target="_blank" rel="noopener">Open Family window</a>
-            </div>
           </main>
         `;
       }
@@ -3311,9 +3122,62 @@
         return alerts;
       }
 
+      function renderFamilyNoParentsOnboarding(title, subtitle) {
+        return `
+          <header class="family-header">
+            <div>
+              <h1 class="family-title">${escapeHtml(title)}</h1>
+              <p class="family-subtitle">${escapeHtml(subtitle)}</p>
+            </div>
+          </header>
+
+          <section class="hero-surface" style="margin-top:8px;">
+            <p class="hero-eyebrow">Getting started</p>
+            <div style="display:flex;flex-direction:column;gap:20px;">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-bottom:20px;border-bottom:1px solid var(--divider);">
+                <div style="max-width:480px;">
+                  <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);margin-bottom:4px;">Step 1</div>
+                  <h2 class="font-display" style="font-size:26px;margin:0 0 6px;">Add your parent</h2>
+                  <p style="font-size:15px;color:var(--ink-secondary);margin:0;">Enter their name, preferred language, and doctor details.</p>
+                </div>
+                <button class="btn-pill btn-pill-accent" style="padding:12px 20px;font-size:14px;" data-action="open-parent-sheet" data-parent-id="">${iconSvg('plus', 16)}<span>Add your parent</span></button>
+              </div>
+              <div style="opacity:0.6;">
+                <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-secondary);margin-bottom:4px;">Step 2</div>
+                <h2 class="font-display" style="font-size:24px;margin:0 0 6px;">Add medicines or scan a prescription</h2>
+                <p style="font-size:15px;color:var(--ink-secondary);margin:0;">Add daily schedules manually or scan a prescription photo.</p>
+              </div>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderFamilyNoMedicinesPrompt(parentLabel) {
+        return `
+          <section class="hero-surface" style="margin-bottom:32px;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+              <span class="chip chip-success">${iconSvg('check', 13)}<span>Parent added</span></span>
+              <span style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);">Next step</span>
+            </div>
+            <h2 class="font-display" style="font-size:28px;margin:0 0 8px;">Add medicines or scan a prescription</h2>
+            <p style="font-size:15px;color:var(--ink-secondary);margin:0 0 20px;max-width:520px;">
+              Set up the daily schedule for ${escapeHtml(parentLabel)} by scanning a prescription or adding a medicine manually.
+            </p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button class="btn-pill btn-pill-accent" style="padding:12px 20px;font-size:14px;" data-action="open-rx-scan">${iconSvg('scan', 16)}<span>Scan prescription</span></button>
+              <button class="btn-pill btn-pill-soft" style="padding:12px 20px;font-size:14px;" data-action="open-med-sheet" data-med-id="">${iconSvg('plus', 16)}<span>Add medicine</span></button>
+            </div>
+          </section>
+        `;
+      }
+
       function renderFamilyToday() {
+        if (!state.parents.length) {
+          return renderFamilyNoParentsOnboarding('CareLoop', 'Add a parent to start tracking medicines and vitals');
+        }
         const filterId = selectedFamilyParentId;
         const activeParent = filterId === 'all' ? null : getParentById(filterId);
+        const scopedMeds = state.medicines.filter((m) => filterId === 'all' || m.parentId === filterId);
         const sched = getTodaysSchedule(filterId);
         const takenCount = sched.filter((s) => s.log && s.log.status.startsWith('taken')).length;
         const adherence7 = computeAdherence(7, filterId);
@@ -3341,7 +3205,6 @@
               <h1 class="family-title">${activeParent ? escapeHtml(activeParent.name) : 'All Parents'}</h1>
               <p class="family-subtitle">${escapeHtml(subtitleText)}</p>
             </div>
-            <a href="?role=parent&code=${encodeURIComponent(getFamilyCode())}" target="_blank" rel="noopener" class="btn-pill btn-pill-soft no-print">Open Parent window</a>
           </header>
 
           ${renderProfileSwitcher()}
@@ -3371,10 +3234,12 @@
             </div>
           ` : ''}
 
+          ${!scopedMeds.length ? renderFamilyNoMedicinesPrompt(activeParent ? parentDisplayName(activeParent) : 'your parent') : ''}
+
           <section class="stat-row">
             <div><div class="stat-num tnum">${takenCount}/${sched.length}</div><p class="stat-label">Today's doses</p></div>
-            <div><div class="stat-num tnum">${adherence7}%</div><p class="stat-label">7-day adherence</p></div>
-            <div><div class="stat-num tnum">${bpText}</div><p class="stat-label">Latest BP <span class="chip ${rangeChipClass(bpLevel)}" style="margin-left:6px;">${rangeLabel(bpLevel)}</span></p></div>
+            <div><div class="stat-num tnum">${adherence7 === null ? '--' : adherence7 + '%'}</div><p class="stat-label">7-day adherence</p></div>
+            <div><div class="stat-num tnum">${bpText}</div><p class="stat-label">Latest BP ${latestBP ? `<span class="chip ${rangeChipClass(bpLevel)}" style="margin-left:6px;">${rangeLabel(bpLevel)}</span>` : ''}</p></div>
           </section>
 
           <section class="section-block">
@@ -3396,6 +3261,7 @@
 
           <section class="section-block">
             <div class="section-header-row"><h2 class="section-label">Today's timeline</h2></div>
+            ${sched.length ? `
             <div class="timeline">
               ${sched.map((item) => {
                 const log = item.log;
@@ -3441,10 +3307,11 @@
                 `;
               }).join('')}
             </div>
+            ` : `<p class="section-muted-note">No scheduled doses for today.</p>`}
           </section>
 
           <section class="section-block">
-            <div class="section-header-row"><h2 class="section-label">Escalation log</h2><span class="section-muted-note">Simulated in prototype</span></div>
+            <div class="section-header-row"><h2 class="section-label">Escalation log</h2></div>
             ${recentEscalations.length ? `
               <ul class="clean-list">
                 ${recentEscalations.map((e) => `
@@ -3459,6 +3326,9 @@
       }
 
       function renderFamilyTrends() {
+        if (!state.parents.length) {
+          return renderFamilyNoParentsOnboarding('Trends', 'Blood pressure, sugar & adherence trends appear once a parent is added');
+        }
         const filterId = selectedFamilyParentId;
         const adherence = computeAdherence(trendRange, filterId);
         const pName = filterId === 'all' ? 'All Parents' : getParentById(filterId).name;
@@ -3489,7 +3359,7 @@
             </div>
             <section style="padding-top:24px;border-top:1px solid var(--divider);">
               <div class="section-header-row"><h2 class="section-label">Medication adherence (${trendRange} days)</h2></div>
-              <div class="stat-num tnum" style="margin-bottom:4px;">${adherence}%</div>
+              <div class="stat-num tnum" style="margin-bottom:4px;">${adherence === null ? '--' : adherence + '%'}</div>
               <p class="section-muted-note" style="margin:0 0 12px;">7-day daily breakdown</p>
               <div class="chart-wrap-sm"><canvas id="chart-adherence"></canvas></div>
             </section>
@@ -3498,7 +3368,11 @@
       }
 
       function renderFamilyMedicines() {
+        if (!state.parents.length) {
+          return renderFamilyNoParentsOnboarding('Medicines', 'Schedule, prescription scan, 1mg refills & fridge chart');
+        }
         const filterId = selectedFamilyParentId;
+        const activeParent = filterId === 'all' ? null : getParentById(filterId);
         const meds = state.medicines.filter((m) => filterId === 'all' || m.parentId === filterId);
         return `
           <header class="family-header">
@@ -3550,16 +3424,14 @@
                 `;
               }).join('')}
             </ul>
-          ` : `
-            <div style="padding:48px 0;text-align:center;">
-              <p style="font-size:16px;color:var(--ink-secondary);margin:0 0 16px;">No medicines added for this parent yet.</p>
-              <button class="btn-pill btn-pill-accent" data-action="open-rx-scan">${iconSvg('scan', 16)}<span>Scan prescription</span></button>
-            </div>
-          `}
+          ` : renderFamilyNoMedicinesPrompt(activeParent ? parentDisplayName(activeParent) : 'your parent')}
         `;
       }
 
       function renderFamilySummary() {
+        if (!state.parents.length) {
+          return renderFamilyNoParentsOnboarding('Doctor Visit Summary', 'One-page clinical report & doctor sharing');
+        }
         const targetPid = selectedFamilyParentId === 'all' ? state.parents[0].id : selectedFamilyParentId;
         const m = computeSummaryMetrics(targetPid, 30);
         const reasonSummary = Object.keys(m.reasonCounts).length
@@ -3596,20 +3468,20 @@
               <div style="display:flex;flex-wrap:wrap;gap:24px;margin-bottom:14px;font-size:13px;">
                 <div><span style="color:var(--ink-secondary);">Patient:</span> <strong>${escapeHtml(m.parent.name)}</strong></div>
                 <div class="tnum"><span style="color:var(--ink-secondary);">Age:</span> <strong>${escapeHtml(m.parent.age)} yrs</strong></div>
-                <div><span style="color:var(--ink-secondary);">Conditions:</span> <strong>${escapeHtml((m.parent.conditions || []).join(', '))}</strong></div>
+                <div><span style="color:var(--ink-secondary);">Conditions:</span> <strong>${escapeHtml((m.parent.conditions || []).join(', ') || 'None')}</strong></div>
               </div>
               <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-secondary);">Regimen & 30-Day Adherence</div>
               <table class="a4-table">
                 <thead><tr><th>Medicine</th><th>Schedule</th><th>Adherence</th><th>Stock</th></tr></thead>
                 <tbody>
-                  ${m.medRows.map((r) => `
+                  ${m.medRows.length ? m.medRows.map((r) => `
                     <tr>
                       <td><strong>${escapeHtml(r.med.name)}</strong> ${escapeHtml(r.med.dose)}</td>
                       <td class="tnum">${escapeHtml((r.med.times || []).map(formatTime12).join(', ') || 'As needed')} (${foodTextEn(r.med.food)})</td>
-                      <td class="tnum">${r.adh}% (${r.taken}/${r.total})</td>
+                      <td class="tnum">${r.adh === null ? '--' : `${r.adh}% (${r.taken}/${r.total})`}</td>
                       <td class="tnum">${r.med.stock} units</td>
                     </tr>
-                  `).join('')}
+                  `).join('') : `<tr><td colspan="4" style="color:var(--ink-secondary);">No medicines added yet.</td></tr>`}
                 </tbody>
               </table>
               <div style="font-size:12px;margin-bottom:14px;">
@@ -3648,7 +3520,7 @@
           <header class="family-header">
             <div>
               <h1 class="family-title">Settings</h1>
-              <p class="family-subtitle">Parents, contacts, frequency schedule & demo controls</p>
+              <p class="family-subtitle">Parents, contacts & frequency schedule</p>
             </div>
           </header>
 
@@ -3673,20 +3545,22 @@
               <h2 class="section-label">Parents</h2>
               <button class="btn-pill btn-pill-accent" data-action="open-parent-sheet" data-parent-id="">+ Add parent</button>
             </div>
-            <ul class="clean-list">
-              ${state.parents.map((p) => `
-                <li class="clean-row">
-                  <div style="display:flex;align-items:center;gap:14px;">
-                    <span class="avatar-circle" style="background:${escapeHtml(p.color)};width:36px;height:36px;font-size:13px;">${escapeHtml(parentInitials(p))}</span>
-                    <div>
-                      <div style="font-size:16px;font-weight:500;">${escapeHtml(parentDisplayName(p))} · ${escapeHtml(p.name)} <span style="font-weight:400;color:var(--ink-secondary);">(${p.age}y)</span></div>
-                      <div style="font-size:13px;color:var(--ink-secondary);">${escapeHtml((p.conditions || []).join(', ') || 'No conditions')} · Inactive alert after ${p.inactivityHours || 12}h</div>
+            ${state.parents.length ? `
+              <ul class="clean-list">
+                ${state.parents.map((p) => `
+                  <li class="clean-row">
+                    <div style="display:flex;align-items:center;gap:14px;">
+                      <span class="avatar-circle" style="background:${escapeHtml(p.color)};width:36px;height:36px;font-size:13px;">${escapeHtml(parentInitials(p))}</span>
+                      <div>
+                        <div style="font-size:16px;font-weight:500;">${escapeHtml(parentDisplayName(p))} · ${escapeHtml(p.name)} <span style="font-weight:400;color:var(--ink-secondary);">(${p.age}y)</span></div>
+                        <div style="font-size:13px;color:var(--ink-secondary);">${escapeHtml((p.conditions || []).join(', ') || 'No conditions')} · Inactive alert after ${p.inactivityHours || 12}h</div>
+                      </div>
                     </div>
-                  </div>
-                  <button class="btn-pill btn-pill-ghost" data-action="open-parent-sheet" data-parent-id="${escapeHtml(p.id)}">Edit</button>
-                </li>
-              `).join('')}
-            </ul>
+                    <button class="btn-pill btn-pill-ghost" data-action="open-parent-sheet" data-parent-id="${escapeHtml(p.id)}">Edit</button>
+                  </li>
+                `).join('')}
+              </ul>
+            ` : `<p class="section-muted-note">No parents added yet. Tap "+ Add parent" to get started.</p>`}
           </section>
 
           <section class="section-block">
@@ -3694,23 +3568,25 @@
               <h2 class="section-label">Family contacts</h2>
               <button class="btn-pill btn-pill-ghost" data-action="open-contact-sheet" data-contact-id="">Add contact</button>
             </div>
-            <ul class="clean-list">
-              ${state.contacts.map((c) => `
-                <li class="clean-row">
-                  <div>
-                    <div style="font-size:16px;font-weight:500;">
-                      ${escapeHtml(c.name)} <span style="font-weight:400;color:var(--ink-secondary);">· ${escapeHtml(c.relation)}</span>
-                      ${c.primary ? `<span class="chip chip-accent" style="margin-left:8px;">Primary</span>` : ''}
+            ${state.contacts.length ? `
+              <ul class="clean-list">
+                ${state.contacts.map((c) => `
+                  <li class="clean-row">
+                    <div>
+                      <div style="font-size:16px;font-weight:500;">
+                        ${escapeHtml(c.name)} <span style="font-weight:400;color:var(--ink-secondary);">· ${escapeHtml(c.relation)}</span>
+                        ${c.primary ? `<span class="chip chip-accent" style="margin-left:8px;">Primary</span>` : ''}
+                      </div>
+                      <div class="tnum" style="font-size:13px;color:var(--ink-secondary);margin-top:2px;">${escapeHtml(c.phone)}</div>
                     </div>
-                    <div class="tnum" style="font-size:13px;color:var(--ink-secondary);margin-top:2px;">${escapeHtml(c.phone)}</div>
-                  </div>
-                  <div style="display:flex;gap:8px;">
-                    ${!c.primary ? `<button class="btn-pill btn-pill-ghost" data-action="set-primary-contact" data-contact-id="${escapeHtml(c.id)}">Make primary</button>` : ''}
-                    <button class="btn-pill btn-pill-ghost" data-action="open-contact-sheet" data-contact-id="${escapeHtml(c.id)}">Edit</button>
-                  </div>
-                </li>
-              `).join('')}
-            </ul>
+                    <div style="display:flex;gap:8px;">
+                      ${!c.primary ? `<button class="btn-pill btn-pill-ghost" data-action="set-primary-contact" data-contact-id="${escapeHtml(c.id)}">Make primary</button>` : ''}
+                      <button class="btn-pill btn-pill-ghost" data-action="open-contact-sheet" data-contact-id="${escapeHtml(c.id)}">Edit</button>
+                    </div>
+                  </li>
+                `).join('')}
+              </ul>
+            ` : `<p class="section-muted-note">No family contacts added yet.</p>`}
           </section>
 
           <section class="section-block">
@@ -3724,33 +3600,6 @@
               `).join('')}
             </div>
             <button class="btn-pill btn-pill-soft" style="margin-top:12px;" data-action="save-freq-times">Save default times</button>
-          </section>
-
-          <section class="section-block">
-            <h2 class="section-label" style="margin-bottom:8px;">Preferences & demo</h2>
-            <ul class="clean-list">
-              <li class="clean-row">
-                <div>
-                  <div style="font-size:16px;font-weight:500;">Demo mode (30s alarm)</div>
-                  <div style="font-size:13px;color:var(--ink-secondary);">Schedules a live dose alarm 30 seconds from now</div>
-                </div>
-                <button class="switch ${state.settings.demoMode ? 'on' : ''}" role="switch" aria-checked="${!!state.settings.demoMode}" data-action="toggle-demo" aria-label="Toggle Demo mode"><span class="switch-knob"></span></button>
-              </li>
-              <li class="clean-row">
-                <div>
-                  <div style="font-size:16px;font-weight:500;">Switch mode</div>
-                  <div style="font-size:13px;color:var(--ink-secondary);">Preview the parent experience on this device</div>
-                </div>
-                <button class="btn-pill btn-pill-soft" data-action="switch-role" data-role="parent">Open Parent mode</button>
-              </li>
-              <li class="clean-row">
-                <div>
-                  <div style="font-size:16px;font-weight:500;">Reset demo data</div>
-                  <div style="font-size:13px;color:var(--ink-secondary);">Restore default 30-day history for Papa & Mummy</div>
-                </div>
-                <button class="btn-pill btn-pill-danger" data-action="confirm-reset">Reset data</button>
-              </li>
-            </ul>
           </section>
         `;
       }
@@ -3780,7 +3629,7 @@
                   ${tabs.map((tb) => `<button class="sidebar-btn ${familyTab === tb.id ? 'active' : ''}" data-action="set-family-tab" data-tab="${tb.id}">${iconSvg(tb.icon, 18)}<span>${tb.label}</span></button>`).join('')}
                 </nav>
               </div>
-              <button class="text-link-muted" style="text-align:left;" data-action="switch-role" data-role="parent">Switch to Parent mode</button>
+              <div></div>
             </aside>
             <main class="family-main">${content}</main>
             <nav class="family-tabbar no-print">
@@ -3832,7 +3681,7 @@
 
       function buildBPChart(canvasId, days, parentIdFilter, noAnim) {
         destroyChart(canvasId);
-        if (typeof Chart === 'undefined') return;
+        if (typeof Chart === 'undefined' || !state.parents.length) return;
         const canvas = document.getElementById(canvasId);
         if (!canvas) return;
         const cutoff = Date.now() - days * 86400000;
@@ -3856,7 +3705,7 @@
 
       function buildSugarChart(canvasId, days, parentIdFilter, noAnim) {
         destroyChart(canvasId);
-        if (typeof Chart === 'undefined') return;
+        if (typeof Chart === 'undefined' || !state.parents.length) return;
         const canvas = document.getElementById(canvasId);
         if (!canvas) return;
         const cutoff = Date.now() - days * 86400000;
@@ -3877,7 +3726,7 @@
 
       function buildAdherenceBarChart(canvasId, parentIdFilter) {
         destroyChart(canvasId);
-        if (typeof Chart === 'undefined') return;
+        if (typeof Chart === 'undefined' || !state.parents.length) return;
         const canvas = document.getElementById(canvasId);
         if (!canvas) return;
         const labels = []; const vals = [];
@@ -3903,7 +3752,7 @@
 
       function renderActiveCharts() {
         destroyAllCharts();
-        if (doctorLinkView || getActiveRole() !== 'family' || !state.onboarded) return;
+        if (doctorLinkView || getActiveRole() !== 'family' || !state.onboarded || !state.parents.length) return;
         if (familyTab === 'trends') {
           buildBPChart('chart-bp', trendRange, selectedFamilyParentId, false);
           buildSugarChart('chart-sugar', trendRange, selectedFamilyParentId, false);
@@ -4003,8 +3852,8 @@
 
               <div class="fridge-footer">
                 <strong style="font-size:20pt;">Emergency 112</strong>
-                <span style="font-size:24pt;font-weight:600;" class="tnum">${escapeHtml(contact.name)}: ${escapeHtml(contact.phone)}</span>
-                <span class="tnum">${escapeHtml(par.doctorName || 'Doctor')}: ${escapeHtml(par.doctorPhone || '')}</span>
+                <span style="font-size:24pt;font-weight:600;" class="tnum">${contact.phone ? `${escapeHtml(contact.name)}: ${escapeHtml(contact.phone)}` : 'Family contact not set'}</span>
+                <span class="tnum">${escapeHtml(par.doctorName || 'Doctor')}${par.doctorPhone ? ': ' + escapeHtml(par.doctorPhone) : ''}</span>
               </div>
             </div>
           </div>
@@ -4175,7 +4024,9 @@
               <div class="sheet-panel">
                 <div class="sheet-header"><h2 class="sheet-title">${t('callWho')}</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
                 <div style="display:flex;flex-direction:column;gap:12px;">
-                  ${state.contacts.map((c) => `<a href="tel:${escapeHtml(c.phone.replace(/\s+/g, ''))}" class="btn-secondary-lg" style="justify-content:space-between;padding:0 24px;"><span>${escapeHtml(c.name)} (${escapeHtml(c.relation)})</span>${iconSvg('phone', 20)}</a>`).join('')}
+                  ${state.contacts.length
+                    ? state.contacts.map((c) => `<a href="tel:${escapeHtml(c.phone.replace(/\s+/g, ''))}" class="btn-secondary-lg" style="justify-content:space-between;padding:0 24px;"><span>${escapeHtml(c.name)} (${escapeHtml(c.relation)})</span>${iconSvg('phone', 20)}</a>`).join('')
+                    : `<p style="font-size:16px;color:var(--ink-secondary);margin:8px 0;">No family contacts added yet.</p>`}
                 </div>
               </div>
             </div>
@@ -4286,7 +4137,7 @@
                 </div>
                 <div style="display:flex;gap:10px;margin-top:20px;">
                   <button class="btn-pill btn-pill-accent" style="flex:1;height:46px;" data-action="parent-save">Save parent</button>
-                  ${p.id && state.parents.length > 1 ? `<button class="btn-pill btn-pill-danger" style="height:46px;" data-action="parent-confirm-delete" data-parent-id="${escapeHtml(p.id)}">Remove</button>` : ''}
+                  ${p.id ? `<button class="btn-pill btn-pill-danger" style="height:46px;" data-action="parent-confirm-delete" data-parent-id="${escapeHtml(p.id)}">Remove</button>` : ''}
                 </div>
               </div>
             </div>
@@ -4304,7 +4155,6 @@
                   ${modalState.error ? `
                     <div style="margin:0 0 16px;">
                       <p style="color:var(--danger);font-size:14px;margin:0;">${escapeHtml(modalState.error)}</p>
-                      ${modalState.detail ? `<p class="section-muted-note" style="margin:6px 0 0;word-break:break-word;">${escapeHtml(modalState.detail)}</p>` : ''}
                     </div>
                   ` : ''}
                   <label class="btn-primary-lg" style="cursor:pointer;">
@@ -4417,7 +4267,6 @@
                     <div style="font-size:17px;font-weight:500;margin-top:2px;color:var(--accent);">${escapeHtml(modalState.query || modalState.productName || 'Search results on 1mg')}</div>
                     ${modalState.query && modalState.productName && modalState.productName !== modalState.query ? `<div style="font-size:14px;color:var(--ink-secondary);margin-top:4px;">Likely product: ${escapeHtml(modalState.productName)}</div>` : ''}
                     <p style="font-size:13px;color:var(--ink-secondary);margin:8px 0 0;">Check the name and strength match the prescription before ordering.</p>
-                    ${modalState.detail ? `<p class="section-muted-note" style="margin:8px 0 0;word-break:break-word;">Debug detail: ${escapeHtml(modalState.detail)}</p>` : ''}
                   </div>
                   <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">
                     <button class="btn-primary-lg" data-action="open-external-url" data-url="${escapeHtml(modalState.url)}">${iconSvg('external', 18)}<span>Open 1mg</span></button>
@@ -4514,19 +4363,6 @@
                 <div style="display:flex;gap:12px;">
                   <button class="btn-pill btn-pill-ghost" style="flex:1;height:46px;" data-action="close-modal">Cancel</button>
                   <button class="btn-pill btn-pill-danger" style="flex:1;height:46px;" data-action="parent-delete-exec" data-parent-id="${escapeHtml(modalState.parentId)}">Remove</button>
-                </div>
-              </div>
-            </div>
-          `;
-        } else if (modalState.type === 'confirm-reset') {
-          root.innerHTML = `
-            <div class="sheet-backdrop" data-action="close-modal">
-              <div class="sheet-panel">
-                <div class="sheet-header"><h2 class="sheet-title">Reset demo data?</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
-                <p style="font-size:15px;color:var(--ink-secondary);margin:0 0 24px;">This restores the original 30-day history, medicines, and vitals for Papa and Mummy.</p>
-                <div style="display:flex;gap:12px;">
-                  <button class="btn-pill btn-pill-ghost" style="flex:1;height:46px;" data-action="close-modal">Cancel</button>
-                  <button class="btn-pill btn-pill-danger" style="flex:1;height:46px;" data-action="reset-exec">Reset data</button>
                 </div>
               </div>
             </div>
@@ -4720,18 +4556,6 @@
             renderApp();
             break;
 
-          case 'try-demo': {
-            state = generateSeedData();
-            state.onboarded = true;
-            setActiveRole('family');
-            familyTab = 'today';
-            selectedFamilyParentId = 'all';
-            saveState(state);
-            renderApp();
-            showToast('Demo loaded for Papa & Mummy. Visit Settings for Demo mode (30s alarm).');
-            break;
-          }
-
           case 'choose-device-parent': {
             const pid = target.getAttribute('data-parent-id') || null;
             state.deviceParentId = pid;
@@ -4742,16 +4566,6 @@
             renderOverlay();
             renderApp();
             checkScheduleTick();
-            break;
-          }
-
-          case 'switch-role': {
-            const nextRole = target.getAttribute('data-role');
-            setActiveRole(nextRole);
-            if (nextRole === 'parent') { parentScreen = 'home'; recordParentHeartbeat(true); }
-            saveState(state);
-            renderApp();
-            if (nextRole === 'parent') checkScheduleTick();
             break;
           }
 
@@ -4773,6 +4587,10 @@
             break;
 
           case 'open-vitals':
+            if (!state.parents.length) {
+              showToast('Please ask your family to add your profile first.');
+              return;
+            }
             parentScreen = 'vitals';
             if (!state.deviceParentId && state.parents.length > 1) {
               vitalsStep = 'whose';
@@ -4808,7 +4626,8 @@
             break;
 
           case 'vitals-save': {
-            const pid = vitalsDraft.parentId || state.deviceParentId || state.parents[0].id;
+            const pid = vitalsDraft.parentId || state.deviceParentId || (state.parents[0] && state.parents[0].id);
+            if (!pid) { showToast('No parent profile found.'); return; }
             const par = getParentById(pid);
             const entry = {
               id: uuid(),
@@ -4823,7 +4642,7 @@
             state.vitals.push(entry);
             if (classifyVital(entry) === 'high') {
               const desc = entry.type === 'bp' ? `BP ${entry.systolic}/${entry.diastolic}` : `Sugar ${entry.value} mg/dL`;
-              addEscalation(`High reading alert sent to family (${parentDisplayName(par)} · ${desc})`, 'high_vital', pid);
+              addEscalation(`High reading recorded (${parentDisplayName(par)} · ${desc})`, 'high_vital', pid);
             }
             saveState(state);
             lastVitalsResult = entry;
@@ -4884,6 +4703,10 @@
 
           /* Medicines CRUD */
           case 'open-med-sheet': {
+            if (!state.parents.length) {
+              showToast('Add a parent profile first.');
+              return;
+            }
             const id = target.getAttribute('data-med-id');
             const existing = id ? state.medicines.find((m) => m.id === id) : null;
             const defaultPid = selectedFamilyParentId !== 'all' ? selectedFamilyParentId : state.parents[0].id;
@@ -4950,6 +4773,10 @@
 
           /* Feature C: Rx Scan */
           case 'open-rx-scan': {
+            if (!state.parents.length) {
+              showToast('Add a parent profile first.');
+              return;
+            }
             const defaultPid = selectedFamilyParentId !== 'all' ? selectedFamilyParentId : state.parents[0].id;
             modalState = { type: 'rx-scan', step: 'upload', parentId: defaultPid, error: null };
             renderOverlay();
@@ -5008,6 +4835,10 @@
           case 'generate-summary': summaryGenerated = true; renderApp(); break;
           case 'print-summary': triggerPrint('summary'); break;
           case 'open-share-doctor': {
+            if (!state.parents.length) {
+              showToast('Add a parent profile first.');
+              return;
+            }
             const pid = selectedFamilyParentId !== 'all' ? selectedFamilyParentId : state.parents[0].id;
             modalState = { type: 'share-doctor', parentId: pid, days: 30 };
             renderOverlay();
@@ -5072,6 +4903,10 @@
 
           /* Feature F: Fridge Chart */
           case 'open-fridge-setup': {
+            if (!state.parents.length) {
+              showToast('Add a parent profile first.');
+              return;
+            }
             const pid = selectedFamilyParentId !== 'all' ? selectedFamilyParentId : state.parents[0].id;
             modalState = { type: 'fridge-setup', parentId: pid, lang: 'en' };
             renderOverlay();
@@ -5225,28 +5060,6 @@
             showToast('Default frequency times updated.');
             break;
           }
-          case 'toggle-demo': {
-            const nextDemo = !state.settings.demoMode;
-            state.settings.demoMode = nextDemo;
-            if (nextDemo) {
-              demoTargetAt = Date.now() + 30000;
-              const filterPid = selectedFamilyParentId !== 'all' ? selectedFamilyParentId : null;
-              const targetMed = state.medicines.find((m) => (!filterPid || m.parentId === filterPid) && m.photoRequired)
-                || state.medicines.find((m) => m.photoRequired)
-                || state.medicines[0];
-              demoMedicineId = targetMed ? targetMed.id : null;
-              state.settings.demoTargetAt = demoTargetAt;
-              state.settings.demoMedicineId = demoMedicineId;
-              showToast('Demo alarm scheduled in 30 seconds.');
-            } else {
-              demoTargetAt = null; demoMedicineId = null;
-              state.settings.demoTargetAt = null; state.settings.demoMedicineId = null;
-              showToast('Demo mode turned off.');
-            }
-            saveState(state);
-            renderApp();
-            break;
-          }
           case 'apply-family-code': {
             const inp = document.getElementById('set-family-code');
             const code = normalizeFamilyCode(inp ? inp.value : '');
@@ -5277,27 +5090,6 @@
             } catch (err) {
               showToast(link);
             }
-            break;
-          }
-          case 'confirm-reset': modalState = { type: 'confirm-reset' }; renderOverlay(); break;
-          case 'reset-exec': {
-            stopAlarmAudio();
-            closeAlarmOverlay();
-            Object.keys(alarmTracking).forEach((k) => delete alarmTracking[k]);
-            demoTargetAt = null; demoMedicineId = null; incomingVideoBanner = null; summaryGenerated = false;
-            selectedFamilyParentId = 'all';
-            const allMediaKeys = [];
-            (state.doseLogs || []).forEach((l) => { if (l.videoKey) allMediaKeys.push(l.videoKey); if (l.posterKey) allMediaKeys.push(l.posterKey); });
-            (state.prescriptions || []).forEach((rx) => { if (rx.imageKey) allMediaKeys.push(rx.imageKey); });
-            await idbDeleteMany(allMediaKeys);
-            state = generateSeedData();
-            state.onboarded = true;
-            setActiveRole('family');
-            saveState(state);
-            modalState = null;
-            renderOverlay();
-            renderApp();
-            showToast('Demo data restored.');
             break;
           }
         }
