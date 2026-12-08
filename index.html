@@ -824,6 +824,38 @@
         return todayLocal(d);
       }
 
+      function normalizeRxDateInput(raw) {
+        if (!raw || typeof raw !== 'string') return '';
+        const s = raw.trim();
+        if (!s) return '';
+        const makeIso = (y, m, d) => {
+          if (!y || m < 1 || m > 12 || d < 1 || d > 31) return '';
+          const dt = new Date(Date.UTC(y, m - 1, d));
+          if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
+          return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        };
+        let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+        if (m) return makeIso(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10));
+        m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+        if (m) {
+          const p1 = parseInt(m[1], 10);
+          const p2 = parseInt(m[2], 10);
+          let y = parseInt(m[3], 10);
+          if (m[3].length === 2) y += 2000;
+          return makeIso(y, p2, p1) || makeIso(y, p1, p2);
+        }
+        const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+        m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s,-]+([a-zA-Z]+)[\s,.-]+(\d{2}|\d{4})$/i);
+        if (m) {
+          const day = parseInt(m[1], 10);
+          const mon = months[m[2].toLowerCase().slice(0, 4)] || months[m[2].toLowerCase().slice(0, 3)];
+          let y = parseInt(m[3], 10);
+          if (m[3].length === 2) y += 2000;
+          if (mon) return makeIso(y, mon, day);
+        }
+        return '';
+      }
+
       function formatTime12(hhmm) {
         if (!hhmm) return '';
         const [hStr, mStr] = hhmm.split(':');
@@ -1140,7 +1172,9 @@
           photoRequired: r.photo_required !== false,
           stock: typeof r.stock === 'number' ? r.stock : 30,
           source: r.source || 'manual',
+          startDate: r.start_date || null,
           endDate: r.end_date || null,
+          createdAt: toEpochMs(r.created_at),
           notes: r.notes || '',
           onemgUrl: r.onemg_url || null,
           onemgProductName: r.onemg_product_name || null,
@@ -1949,6 +1983,24 @@
       let routeEpoch = 0;
       let activeRoutePromise = null;
       let activeRouteReason = null;
+      const OAUTH_PENDING_KEY = 'careloop_google_pending';
+
+      function setGoogleOAuthPending() {
+        try {
+          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(OAUTH_PENDING_KEY, '1');
+        } catch (e) {}
+      }
+
+      function consumeGoogleOAuthPending() {
+        try {
+          if (typeof sessionStorage === 'undefined') return false;
+          const had = sessionStorage.getItem(OAUTH_PENDING_KEY) === '1';
+          if (had) sessionStorage.removeItem(OAUTH_PENDING_KEY);
+          return had;
+        } catch (e) {
+          return false;
+        }
+      }
 
       function detectAuthUrlHints() {
         try {
@@ -1958,6 +2010,7 @@
           const hp = new URLSearchParams(hashStr.startsWith('#') ? hashStr.slice(1) : hashStr);
           const type = sp.get('type') || hp.get('type') || '';
           if (type === 'recovery') {
+            consumeGoogleOAuthPending();
             authState.recoveryPending = true;
             authState.view = 'reset-password';
           } else if (
@@ -1966,8 +2019,12 @@
             searchStr.includes('access_token=') ||
             hashStr.includes('access_token=')
           ) {
+            consumeGoogleOAuthPending();
             authState.view = 'loading';
             authState.loadingReason = 'oauth-return';
+          } else if (consumeGoogleOAuthPending()) {
+            authState.authTab = 'signin';
+            authState.view = 'family-auth';
           }
           const errDesc = sp.get('error_description') || hp.get('error_description');
           if (errDesc) {
@@ -2305,11 +2362,61 @@
       function isDoseResolved(log) {
         return !!(log && ['taken_video', 'taken_photo', 'taken', 'taken_no_photo', 'taken_no_video', 'skipped', 'missed'].includes(log.status));
       }
-      function parseScheduleTodayMs(hhmm) {
-        const [h, m] = hhmm.split(':').map(Number);
-        const d = new Date();
-        d.setHours(h, m, 0, 0);
+      function parseScheduleDateMs(dateStr, hhmm) {
+        if (!dateStr || !hhmm) return 0;
+        const [h, m] = String(hhmm).split(':').map(Number);
+        const d = new Date(dateStr + 'T12:00:00');
+        d.setHours(h || 0, m || 0, 0, 0);
         return d.getTime();
+      }
+      function parseScheduleTodayMs(hhmm) {
+        return parseScheduleDateMs(todayLocal(), hhmm);
+      }
+      function isDoseActiveForMed(med, dateStr, scheduledTime) {
+        if (!med) return true;
+        if (med.startDate && dateStr < med.startDate) return false;
+        if (med.endDate && dateStr > med.endDate) return false;
+        if (med.createdAt) {
+          const createdDate = todayLocal(new Date(med.createdAt));
+          if (dateStr < createdDate) return false;
+          if (parseScheduleDateMs(dateStr, scheduledTime) <= med.createdAt) return false;
+        }
+        return true;
+      }
+      function isValidDoseLog(log) {
+        if (!log || log.status === 'snoozed') return false;
+        const med = (state.medicines || []).find((m) => m.id === log.medicineId);
+        if (!med) return true;
+        return isDoseActiveForMed(med, log.date, log.scheduledTime);
+      }
+      function isValidEscalationForDisplay(esc) {
+        if (!esc) return false;
+        if (esc.type !== 'missed' && esc.type !== 'no_response') return true;
+        const msg = esc.message || '';
+        const openIdx = msg.indexOf('(');
+        const closeIdx = msg.lastIndexOf(')');
+        if (openIdx < 0 || closeIdx <= openIdx) return true;
+        const inner = msg.slice(openIdx + 1, closeIdx);
+        const sepIdx = inner.lastIndexOf(' · ');
+        if (sepIdx < 0) return true;
+        const medName = inner.slice(sepIdx + 3).trim();
+        if (!medName) return true;
+        const matchingMeds = (state.medicines || []).filter((m) =>
+          (!esc.parentId || m.parentId === esc.parentId) && m.name === medName
+        );
+        if (!matchingMeds.length) return true;
+        const thresholdMs = esc.type === 'missed' ? 60 * 60000 : 30 * 60000;
+        const escDay = todayLocal(new Date(esc.time));
+        const prevDay = addDaysLocal(escDay, -1);
+        return matchingMeds.some((med) => {
+          if (!med.createdAt && !med.startDate) return true;
+          return [escDay, prevDay].some((dayStr) =>
+            (med.times || []).some((t) => {
+              if (!isDoseActiveForMed(med, dayStr, t)) return false;
+              return parseScheduleDateMs(dayStr, t) + thresholdMs <= esc.time;
+            })
+          );
+        });
       }
 
       function getTodaysSchedule(parentIdFilter) {
@@ -2319,6 +2426,7 @@
           if (parentIdFilter && parentIdFilter !== 'all' && med.parentId !== parentIdFilter) return;
           if (med.endDate && today > med.endDate) return;
           (med.times || []).forEach((time) => {
+            if (!isDoseActiveForMed(med, today, time)) return;
             const log = findDoseLog(med.id, today, time);
             items.push({
               medicine: med,
@@ -2340,7 +2448,7 @@
         for (let i = 0; i < days; i++) cutoffDates.add(shiftLocalDate(i));
         const relevant = state.doseLogs.filter((l) =>
           cutoffDates.has(l.date) &&
-          l.status !== 'snoozed' &&
+          isValidDoseLog(l) &&
           (!parentIdFilter || parentIdFilter === 'all' || l.parentId === parentIdFilter)
         );
         if (!relevant.length) return null;
@@ -2548,6 +2656,24 @@
       });
       window.addEventListener('keydown', (e) => {
         if (activeAlarm && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return; }
+        if (e.key === 'Escape') {
+          if (fridgePreviewState) {
+            e.preventDefault();
+            fridgePreviewState = null;
+            document.body.classList.remove('print-fridge');
+            renderOverlay();
+            return;
+          }
+          if (modalState) {
+            if (modalState.type === 'consent' || (modalState.type === 'rx-scan' && modalState.step === 'reading') || (modalState.type === 'onemg' && modalState.loading)) {
+              return;
+            }
+            e.preventDefault();
+            modalState = null;
+            renderOverlay();
+            return;
+          }
+        }
         if (authState.view === 'parent-pin' && !authState.busy && !e.metaKey && !e.ctrlKey && !e.altKey) {
           if (/^\d$/.test(e.key) && authState.pinDigits.length < 6) {
             authState.pinDigits += e.key;
@@ -3270,7 +3396,8 @@
             return;
           }
 
-          const rxDate = ai.rx_date || todayLocal();
+          const normalizedRxDate = normalizeRxDateInput(ai.rx_date);
+          const rxDate = normalizedRxDate || null;
           const rxDoctor = ai.doctor_name || '';
           if (sb && hid) {
             const { error: rxErr } = await sb.from('prescriptions').insert({
@@ -3302,7 +3429,7 @@
           modalState.imageDataUrl = dataUrl;
           modalState.zoomed = false;
           modalState.doctorName = ai.doctor_name || '';
-          modalState.rxDate = ai.rx_date || todayLocal();
+          modalState.rxDate = normalizedRxDate;
           modalState.items = meds.map((m) => {
             const times = mapFreqToTimes(m.frequency_code, m.pattern);
             const dur = m.duration_days && m.duration_days > 0 ? m.duration_days : '';
@@ -3420,7 +3547,7 @@
         const dates = new Set();
         for (let i = 0; i < days; i++) dates.add(shiftLocalDate(i));
 
-        const logs = state.doseLogs.filter((l) => l.parentId === par.id && dates.has(l.date) && l.status !== 'snoozed');
+        const logs = state.doseLogs.filter((l) => l.parentId === par.id && dates.has(l.date) && isValidDoseLog(l));
         const medRows = state.medicines.filter((m) => m.parentId === par.id).map((med) => {
           const ml = logs.filter((l) => l.medicineId === med.id);
           const taken = ml.filter((l) => l.status.startsWith('taken')).length;
@@ -3834,8 +3961,15 @@
         `;
       }
 
+      function getUserDisplayNameFallback(user, member) {
+        const mName = member && typeof member.display_name === 'string' ? member.display_name.trim() : '';
+        if (mName) return mName;
+        const meta = (user && user.user_metadata) || {};
+        return String(meta.display_name || meta.full_name || meta.name || '').trim();
+      }
+
       function renderCreateHouseholdScreen() {
-        const metaName = (authState.user && authState.user.user_metadata && (authState.user.user_metadata.display_name || authState.user.user_metadata.full_name)) || '';
+        const metaName = getUserDisplayNameFallback(authState.user, null);
         const fallbackName = metaName || (authState.user && authState.user.email ? authState.user.email.split('@')[0] : '');
         return `
           <main class="auth-shell">
@@ -4001,8 +4135,10 @@
         const pending = sched.find((s) => !isDoseResolved(s.log) && s.scheduledMs >= now - 60 * 60000);
         if (pending) return { med: pending.medicine, parent: pending.parent, time: pending.scheduledTime, isDue: pending.scheduledMs <= now, tomorrow: false };
         let earliest = null;
+        const tomorrow = addDaysLocal(todayLocal(), 1);
         state.medicines.forEach((m) => {
           if (devFilter !== 'all' && m.parentId !== devFilter) return;
+          if (m.startDate && tomorrow < m.startDate) return;
           if (m.endDate && todayLocal() >= m.endDate) return;
           (m.times || []).forEach((tm) => {
             if (!earliest || tm < earliest.time) earliest = { med: m, parent: getParentById(m.parentId), time: tm, isDue: false, tomorrow: true };
@@ -4334,7 +4470,7 @@
         const bpLevel = latestBP ? classifyVital(latestBP) : 'normal';
         const alerts = computeTodayAlerts(filterId);
         const recentEscalations = state.escalations
-          .filter((e) => filterId === 'all' || e.parentId === filterId)
+          .filter((e) => (filterId === 'all' || e.parentId === filterId) && isValidEscalationForDisplay(e))
           .sort((a, b) => b.time - a.time)
           .slice(0, 8);
 
@@ -4674,7 +4810,7 @@
         const hh = authState.household || {};
         const me = authState.member || {};
         const user = authState.user || {};
-        const myName = me.display_name || (user.user_metadata && (user.user_metadata.display_name || user.user_metadata.full_name)) || '';
+        const myName = getUserDisplayNameFallback(user, me);
         const pairCode = hh.pairing_code || '';
         const pairExpMs = hh.pairing_code_expires_at ? new Date(hh.pairing_code_expires_at).getTime() : 0;
         const pairExpired = pairExpMs ? pairExpMs < Date.now() : false;
@@ -4968,7 +5104,7 @@
         for (let i = 6; i >= 0; i--) {
           const d = shiftLocalDate(i);
           labels.push(formatShortDate(d));
-          const dayLogs = state.doseLogs.filter((l) => l.date === d && l.status !== 'snoozed' && (parentIdFilter === 'all' || l.parentId === parentIdFilter));
+          const dayLogs = state.doseLogs.filter((l) => l.date === d && isValidDoseLog(l) && (parentIdFilter === 'all' || l.parentId === parentIdFilter));
           vals.push(dayLogs.length ? Math.round((dayLogs.filter((l) => l.status.startsWith('taken')).length / dayLogs.length) * 100) : 0);
         }
         chartInstances[canvasId] = new Chart(canvas, {
@@ -6293,6 +6429,7 @@
             authState.busy = true;
             authState.loadingReason = 'google';
             authState.error = null;
+            setGoogleOAuthPending();
             renderApp();
             try {
               const { error } = await sb.auth.signInWithOAuth({
@@ -6301,6 +6438,7 @@
               });
               if (error) throw error;
             } catch (err) {
+              consumeGoogleOAuthPending();
               authState.busy = false;
               authState.loadingReason = null;
               authState.error = (err && err.message) || 'Could not start Google sign-in.';
@@ -6770,6 +6908,12 @@
           /* Family Tabs */
           case 'set-family-tab':
             familyTab = target.getAttribute('data-tab');
+            if (modalState || fridgePreviewState) {
+              modalState = null;
+              fridgePreviewState = null;
+              document.body.classList.remove('print-fridge');
+              renderOverlay();
+            }
             renderApp();
             break;
           case 'set-trend-range':
@@ -6839,6 +6983,10 @@
               notes: d.notes || ''
             };
             const existsIdx = state.medicines.findIndex((m) => m.id === d.id);
+            if (existsIdx < 0) {
+              d.createdAt = d.createdAt || Date.now();
+              dbMed.created_at = new Date(d.createdAt).toISOString();
+            }
             if (sb && hid) {
               const { error } = existsIdx >= 0
                 ? await sb.from('medicines').update(dbMed).eq('id', d.id)
@@ -6896,6 +7044,7 @@
             const selected = modalState.items.filter((x) => x.checked && x.name.trim());
             if (!selected.length) { showToast('Select at least one medicine to save.'); return; }
             const today = todayLocal();
+            const createdMs = Date.now();
             const newMeds = selected.map((item, idx) => {
               const dur = parseInt(item.durationDays, 10);
               const endDate = (!isNaN(dur) && dur > 0) ? addDaysLocal(today, dur - 1) : null;
@@ -6913,6 +7062,7 @@
                 stock: Math.max(0, parseInt(item.stock || '30', 10)),
                 source: 'prescription_scan',
                 endDate,
+                createdAt: createdMs,
                 notes: item.isSos ? 'As needed (SOS)' : ''
               };
             });
@@ -6932,6 +7082,7 @@
                 stock: m.stock,
                 source: m.source,
                 end_date: m.endDate,
+                created_at: new Date(m.createdAt).toISOString(),
                 notes: m.notes
               }));
               const { error } = await sb.from('medicines').insert(dbRows);
@@ -6991,6 +7142,8 @@
             a.href = url; a.download = fname;
             document.body.appendChild(a); a.click(); a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
+            modalState = null;
+            renderOverlay();
             showToast('Summary file downloaded.');
             break;
           }
@@ -7003,6 +7156,8 @@
             if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
               try {
                 await navigator.share({ files: [file], title: `Hearth Summary - ${m.parent.name}`, text: msgText });
+                modalState = null;
+                renderOverlay();
               } catch (err) {}
             } else {
               const url = URL.createObjectURL(file);
@@ -7011,6 +7166,8 @@
               document.body.appendChild(a); a.click(); a.remove();
               setTimeout(() => URL.revokeObjectURL(url), 1000);
               window.open('https://wa.me/?text=' + encodeURIComponent(msgText + ' (Summary file downloaded — please attach it.)'), '_blank', 'noopener');
+              modalState = null;
+              renderOverlay();
             }
             break;
           }
@@ -7019,6 +7176,8 @@
             try {
               const link = await buildCompressedDoctorUrl(m);
               await navigator.clipboard.writeText(link);
+              modalState = null;
+              renderOverlay();
               showToast('Doctor link copied (valid 14 days).');
             } catch (err) {
               showToast('Could not copy doctor link.');
@@ -7267,8 +7426,13 @@
       ========================================================= */
       window.addEventListener('pageshow', (event) => {
         if (event && event.persisted) {
+          const wasGooglePending = consumeGoogleOAuthPending() || authState.loadingReason === 'google';
           authState.busy = false;
           authState.loadingReason = null;
+          if (wasGooglePending && !authState.session) {
+            authState.authTab = 'signin';
+            authState.view = 'family-auth';
+          }
           renderApp();
         }
       });

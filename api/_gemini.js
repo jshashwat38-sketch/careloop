@@ -146,6 +146,45 @@ function makeResponse(res, text) {
   };
 }
 
+function normalizePrescriptionDate(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+
+  const makeIso = (y, m, d) => {
+    if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return makeIso(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10));
+
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (m) {
+    const p1 = parseInt(m[1], 10);
+    const p2 = parseInt(m[2], 10);
+    let y = parseInt(m[3], 10);
+    if (m[3].length === 2) y += 2000;
+    const asDmy = makeIso(y, p2, p1);
+    if (asDmy) return asDmy;
+    return makeIso(y, p1, p2);
+  }
+
+  const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+  m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s,-]+([a-zA-Z]+)[\s,.-]+(\d{2}|\d{4})$/i);
+  if (m) {
+    const day = parseInt(m[1], 10);
+    const mon = months[m[2].toLowerCase().slice(0, 4)] || months[m[2].toLowerCase().slice(0, 3)];
+    let y = parseInt(m[3], 10);
+    if (m[3].length === 2) y += 2000;
+    if (mon) return makeIso(y, mon, day);
+  }
+
+  return null;
+}
+
 async function scanPrescription(body) {
   const { apiKey, model } = getGeminiConfig();
   if (!apiKey) {
@@ -168,6 +207,9 @@ async function scanPrescription(body) {
 
   const prompt = [
     'You are reading an Indian medical prescription (handwritten or printed).',
+    'Read header fields if clearly visible:',
+    '- doctor_name: doctor name or null if missing/illegible',
+    '- rx_date: prescription date in YYYY-MM-DD format (accept Indian dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy, or dd MMM yyyy formats on the prescription and convert to YYYY-MM-DD). Use null if no date is visible or if you are not sure. Never guess.',
     'Extract only prescribed medicines. Ignore lab tests, vital signs, diagnoses, and general lifestyle advice.',
     'For each medicine read:',
     '- brand name (name)',
@@ -266,6 +308,9 @@ async function scanPrescription(body) {
     }
 
     const parsed = JSON.parse(extracted.text);
+    if (parsed && typeof parsed === 'object') {
+      parsed.rx_date = normalizePrescriptionDate(parsed.rx_date);
+    }
     return { status: 200, payload: { ok: true, result: parsed } };
   } catch (err) {
     const detail = String((err && err.message) || 'Parse failure').slice(0, 200);
