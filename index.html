@@ -379,8 +379,9 @@
     .stepper-group:last-of-type { border-bottom: none; }
     .stepper-label { font-size: 17px; font-weight: 600; color: var(--ink-secondary); margin: 0 0 12px; text-align: center; }
     .stepper-controls { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-    .stepper-btn { width: 68px; height: 68px; min-width: 64px; min-height: 64px; border-radius: 50%; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-soft); display: inline-flex; align-items: center; justify-content: center; user-select: none; touch-action: manipulation; font-weight: 700; }
-    .stepper-value { font-family: var(--font-display); font-size: 56px; font-weight: 800; letter-spacing: -0.025em; line-height: 1; text-align: center; min-width: 120px; }
+    .stepper-btn { width: 68px; height: 68px; min-width: 64px; min-height: 64px; border-radius: 50%; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-soft); display: inline-flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; font-weight: 700; flex-shrink: 0; }
+    .stepper-value { font-family: var(--font-display); font-size: 56px; font-weight: 800; letter-spacing: -0.025em; line-height: 1; text-align: center; min-width: 0; width: 100%; max-width: 156px; border: 2px solid transparent; border-radius: 14px; background: transparent; color: var(--ink); padding: 4px 2px; outline: none; box-sizing: border-box; }
+    .stepper-value:focus { border-color: var(--accent); background: var(--surface); }
     .segmented { display: flex; background: var(--surface-muted); padding: 4px; border-radius: var(--radius-pill); gap: 4px; }
     .segmented-btn { flex: 1; padding: 10px 14px; border-radius: var(--radius-pill); font-size: 15px; font-weight: 600; color: var(--ink-secondary); text-align: center; }
     .segmented-btn.active { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgba(42,26,18,0.08); }
@@ -1161,7 +1162,9 @@
           photoRequired: r.photo_required !== false,
           stock: typeof r.stock === 'number' ? r.stock : 30,
           source: r.source || 'manual',
+          startDate: r.start_date || null,
           endDate: r.end_date || null,
+          createdAt: toEpochMs(r.created_at),
           notes: r.notes || '',
           onemgUrl: r.onemg_url || null,
           onemgProductName: r.onemg_product_name || null,
@@ -1578,6 +1581,9 @@
                 snoozeCount: l.snoozeCount || 0,
                 esc30Sent: false
               };
+              if (l.status === 'snoozed' && l.snoozedUntil && l.snoozedUntil > Date.now()) {
+                scheduleSnoozeWakeup(k, l.snoozedUntil);
+              }
             }
           });
           (state.escalations || []).forEach((esc) => {
@@ -1785,6 +1791,11 @@
           rangeBorderline: 'Borderline',
           rangeHigh: 'High',
           callWho: 'Who would you like to call?',
+          callAction: 'Call',
+          noFamilyContacts: 'No family contacts added yet.',
+          err_systolic: 'Upper number (Systolic) must be between 70 and 250.',
+          err_diastolic: 'Lower number (Diastolic) must be between 40 and 150.',
+          err_value: 'Sugar level must be between 40 and 600.',
           enterFamilyCode: 'Enter family code',
           enterFamilyCodeSub: 'Ask your family for the 6-digit code shown in Hearth.',
           clearKey: 'Clear',
@@ -1865,7 +1876,12 @@
           rangeNormal: 'सामान्य',
           rangeBorderline: 'सीमा पर',
           rangeHigh: 'उच्च',
-          callWho: 'आप किसे कॉल करना चाहेंगे?',
+          callWho: 'किसे कॉल करना है?',
+          callAction: 'कॉल करें',
+          noFamilyContacts: 'अभी कोई परिवार संपर्क नहीं जोड़ा गया।',
+          err_systolic: 'ऊपरी नंबर (सिस्टोलिक) 70 से 250 के बीच होना चाहिए।',
+          err_diastolic: 'निचला नंबर (डायस्टोलिक) 40 से 150 के बीच होना चाहिए।',
+          err_value: 'शुगर स्तर 40 से 600 के बीच होना चाहिए।',
           enterFamilyCode: 'परिवार का कोड दर्ज करें',
           enterFamilyCodeSub: 'हर्थ में परिवार द्वारा दिखाया गया 6 अंकों का कोड दर्ज करें।',
           clearKey: 'साफ़ करें',
@@ -2047,6 +2063,7 @@
         consentState = null;
         fridgePreviewState = null;
         stopAlarmAudio();
+        clearAllSnoozeTimers();
         if (activeAlarm) closeAlarmOverlay();
         state = createEmptyState();
         state.language = getSavedLanguage();
@@ -2057,7 +2074,7 @@
         if (!sb || !hid) { authState.members = []; return; }
         const { data, error } = await sb
           .from('household_members')
-          .select('id, user_id, role, parent_id, display_name, email, joined_at')
+          .select('*')
           .eq('household_id', hid)
           .order('joined_at', { ascending: true });
         if (handleSupabaseError('Could not load household members', error, { silent: true })) return;
@@ -2213,9 +2230,7 @@
 
             subscribeHouseholdRealtime(hh.id);
 
-            if (picked.role === 'family') {
-              await loadHouseholdMembers(hh.id);
-            }
+            await loadHouseholdMembers(hh.id);
             if (myEpoch !== routeEpoch) return;
 
             authState.loading = false;
@@ -2268,9 +2283,10 @@
         return (parts[0][0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
       }
 
+      const VITAL_LIMITS = { systolic: [70, 250], diastolic: [40, 150], value: [40, 600] };
       let parentScreen = 'home'; // 'home' | 'vitals'
       let vitalsStep = 'choice'; // 'whose' | 'choice' | 'bp' | 'sugar' | 'result'
-      let vitalsDraft = { parentId: null, type: 'bp', systolic: 128, diastolic: 82, value: 118, context: 'fasting' };
+      let vitalsDraft = { parentId: null, type: 'bp', systolic: 128, diastolic: 82, value: 118, context: 'fasting', systolicRaw: '128', diastolicRaw: '82', valueRaw: '118', error: '' };
       let lastVitalsResult = null;
 
       let familyTab = 'today'; // 'today' | 'trends' | 'medicines' | 'summary' | 'settings'
@@ -2280,6 +2296,25 @@
 
       let activeAlarm = null;
       const alarmTracking = {};
+      const snoozeTimers = {};
+      function clearSnoozeTimer(key) {
+        if (snoozeTimers[key]) {
+          clearTimeout(snoozeTimers[key]);
+          delete snoozeTimers[key];
+        }
+      }
+      function clearAllSnoozeTimers() {
+        Object.keys(snoozeTimers).forEach((k) => clearSnoozeTimer(k));
+      }
+      function scheduleSnoozeWakeup(key, untilMs) {
+        clearSnoozeTimer(key);
+        const delayMs = Math.max(0, untilMs - Date.now()) + 20;
+        snoozeTimers[key] = setTimeout(() => {
+          delete snoozeTimers[key];
+          checkScheduleTick();
+          if (!activeAlarm && authState.view === 'app' && getActiveRole() === 'parent') renderApp();
+        }, delayMs);
+      }
 
       let cameraState = {
         active: false, facingMode: 'environment', stream: null, recording: false, recorder: null,
@@ -2327,11 +2362,69 @@
       function isDoseResolved(log) {
         return !!(log && ['taken_video', 'taken_photo', 'taken', 'taken_no_photo', 'taken_no_video', 'skipped', 'missed'].includes(log.status));
       }
-      function parseScheduleTodayMs(hhmm) {
-        const [h, m] = hhmm.split(':').map(Number);
-        const d = new Date();
-        d.setHours(h, m, 0, 0);
+      function parseScheduleDateMs(dateStr, hhmm) {
+        if (!dateStr || !hhmm) return 0;
+        const [h, m] = String(hhmm).split(':').map(Number);
+        const d = new Date(dateStr + 'T12:00:00');
+        d.setHours(h || 0, m || 0, 0, 0);
         return d.getTime();
+      }
+      function parseScheduleTodayMs(hhmm) {
+        return parseScheduleDateMs(todayLocal(), hhmm);
+      }
+      function isDoseActiveForMed(med, dateStr, scheduledTime) {
+        if (!med) return true;
+        if (med.startDate && dateStr < med.startDate) return false;
+        if (med.endDate && dateStr > med.endDate) return false;
+        if (med.createdAt) {
+          const createdDate = todayLocal(new Date(med.createdAt));
+          if (dateStr < createdDate) return false;
+          if (parseScheduleDateMs(dateStr, scheduledTime) <= med.createdAt) return false;
+        }
+        return true;
+      }
+      function formatSnoozedUntilLabel(ts) {
+        const timeStr = formatTimestamp12(ts);
+        return getParentLanguage() === 'hi' ? `${timeStr} तक टाली गई` : `Snoozed until ${timeStr}`;
+      }
+      function getDoseSnoozeUntil(item, now) {
+        if (!item || isDoseResolved(item.log)) return null;
+        const key = getDoseKey(item.medicine.id, item.date, item.scheduledTime);
+        const tr = alarmTracking[key];
+        const until = (item.log && item.log.status === 'snoozed' && item.log.snoozedUntil) || (tr && tr.snoozedUntil) || null;
+        const curNow = now || Date.now();
+        return (until && until > curNow) ? until : null;
+      }
+      function getFamilyCallContacts() {
+        const list = [];
+        const seen = new Set();
+        const normPhone = (raw) => String(raw || '').replace(/[^\d+]/g, '') || String(raw || '').replace(/\s+/g, '');
+        const pushEntry = (name, relation, phone) => {
+          const cleanPhone = String(phone || '').trim();
+          if (!cleanPhone) return;
+          const key = normPhone(cleanPhone);
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          list.push({ name: String(name || 'Family').trim() || 'Family', relation: String(relation || '').trim(), phone: cleanPhone });
+        };
+        const user = authState && authState.user;
+        const members = Array.isArray(authState && authState.members) ? authState.members : [];
+        members.forEach((m) => {
+          if (m.role !== 'family') return;
+          const selfPhone = user && m.user_id === user.id
+            ? (user.phone || (user.user_metadata && user.user_metadata.phone) || '')
+            : '';
+          const phone = m.phone || selfPhone || '';
+          if (phone.trim()) {
+            pushEntry(m.display_name || m.email || 'Family', getParentLanguage() === 'hi' ? 'परिवार' : 'Family', phone);
+          }
+        });
+        (state.contacts || []).forEach((c) => {
+          if (c && c.phone && c.phone.trim()) {
+            pushEntry(c.name || 'Family', c.relation || '', c.phone);
+          }
+        });
+        return list;
       }
 
       function getTodaysSchedule(parentIdFilter) {
@@ -2341,6 +2434,7 @@
           if (parentIdFilter && parentIdFilter !== 'all' && med.parentId !== parentIdFilter) return;
           if (med.endDate && today > med.endDate) return;
           (med.times || []).forEach((time) => {
+            if (!isDoseActiveForMed(med, today, time)) return;
             const log = findDoseLog(med.id, today, time);
             items.push({
               medicine: med,
@@ -2473,65 +2567,125 @@
       // Browsers block sound until the user has tapped the page once.
       // On the first tap anywhere, play the tune muted for a moment so later alarms can ring by themselves.
       function unlockAlarmAudio() {
-        if (alarmAudioUnlocked) return;
+        if (alarmAudioUnlocked || activeAlarm) return;
         alarmAudioUnlocked = true;
         try {
           const a = getAlarmAudio();
-          if (activeAlarm && activeAlarm.audioStarted) return;
           a.muted = true;
           const p = a.play();
           if (p && p.then) {
             p.then(() => {
-              if (!(activeAlarm && activeAlarm.audioStarted)) { a.pause(); a.currentTime = 0; }
+              if (!(activeAlarm && (activeAlarm.audioStarted || activeAlarm._playPending))) { a.pause(); a.currentTime = 0; }
               a.muted = false;
             }).catch(() => { a.muted = false; alarmAudioUnlocked = false; });
           }
         } catch (e) { alarmAudioUnlocked = false; }
       }
 
-      function startChimeFallback() {
-        if (!activeAlarm || activeAlarm.audioCtx) return;
+      function startChimeFallback(sessionId) {
+        if (!activeAlarm || activeAlarm.sessionId !== sessionId) return;
         try {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          if (!AudioCtx) return;
-          const ctx = new AudioCtx();
-          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+          if (!AudioCtx) {
+            activeAlarm.audioStarted = false;
+            console.log('[alarm] sound blocked: AudioContext unavailable');
+            renderOverlay();
+            return;
+          }
+          const ctx = activeAlarm.audioCtx || new AudioCtx();
           activeAlarm.audioCtx = ctx;
           activeAlarm.usingChime = true;
-          playChimeOnce(ctx);
-        } catch (e) {}
+          const finishChime = () => {
+            if (!activeAlarm || activeAlarm.sessionId !== sessionId) return;
+            if (ctx.state === 'running' || ctx.state === undefined) {
+              activeAlarm.audioStarted = true;
+              alarmAudioUnlocked = true;
+              playChimeOnce(ctx);
+              console.log('[alarm] sound started');
+            } else {
+              activeAlarm.audioStarted = false;
+              console.log('[alarm] sound blocked: AudioContext ' + ctx.state);
+            }
+            renderOverlay();
+          };
+          if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            ctx.resume().then(finishChime).catch((err) => {
+              if (!activeAlarm || activeAlarm.sessionId !== sessionId) return;
+              activeAlarm.audioStarted = false;
+              console.log('[alarm] sound blocked: ' + ((err && (err.message || err.name)) || 'AudioContext suspended'));
+              renderOverlay();
+            });
+          } else {
+            finishChime();
+          }
+        } catch (e) {
+          if (!activeAlarm || activeAlarm.sessionId !== sessionId) return;
+          activeAlarm.audioStarted = false;
+          console.log('[alarm] sound blocked: ' + ((e && (e.message || e.name)) || 'audio error'));
+          renderOverlay();
+        }
       }
 
       function startAlarmAudio() {
-        if (!activeAlarm || activeAlarm.audioStarted) return;
-        if (activeAlarm.chimeTimer) { clearInterval(activeAlarm.chimeTimer); activeAlarm.chimeTimer = null; }
-        activeAlarm.audioStarted = true;
+        if (!activeAlarm || activeAlarm.audioStarted || activeAlarm._playPending) return;
+        const sid = activeAlarm.sessionId;
+        if (!activeAlarm.chimeTimer) {
+          activeAlarm.chimeTimer = setInterval(() => {
+            if (!activeAlarm || activeAlarm.sessionId !== sid) return;
+            if (cameraState.active) { if (alarmAudioEl && !alarmAudioEl.paused) alarmAudioEl.pause(); return; } // keep the video recording quiet
+            if (activeAlarm.usingChime && activeAlarm.audioCtx && activeAlarm.audioStarted) playChimeOnce(activeAlarm.audioCtx);
+            else if (activeAlarm.audioStarted && alarmAudioEl && alarmAudioEl.paused) alarmAudioEl.play().catch(() => {});
+            if (navigator.vibrate) try { navigator.vibrate([220, 140, 220]); } catch (e) {}
+          }, 3600);
+        }
         const a = getAlarmAudio();
         try {
           a.muted = false;
           a.loop = true;
           a.currentTime = 0;
+          activeAlarm._playPending = true;
           const p = a.play();
-          if (p && p.catch) {
-            p.catch((err) => {
-              if (!activeAlarm) return;
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              if (!activeAlarm || activeAlarm.sessionId !== sid) {
+                try { a.pause(); a.currentTime = 0; } catch (e) {}
+                return;
+              }
+              activeAlarm._playPending = false;
+              activeAlarm.audioStarted = true;
+              alarmAudioUnlocked = true;
+              console.log('[alarm] sound started');
+              renderOverlay();
+            }).catch((err) => {
+              if (!activeAlarm || activeAlarm.sessionId !== sid) return;
+              activeAlarm._playPending = false;
               if (err && err.name === 'NotAllowedError') {
-                // Browser still blocks sound: wait for a tap on the alarm ("Tap anywhere to begin").
+                // Browser still blocks sound: keep the hint visible and try again on the next tap.
                 activeAlarm.audioStarted = false;
+                console.log('[alarm] sound blocked: ' + ((err && (err.message || err.name)) || 'NotAllowedError'));
                 renderOverlay();
               } else {
-                startChimeFallback(); // file missing or cannot play
+                startChimeFallback(sid); // file missing or cannot play
               }
             });
+          } else {
+            activeAlarm._playPending = false;
+            activeAlarm.audioStarted = true;
+            alarmAudioUnlocked = true;
+            console.log('[alarm] sound started');
+            renderOverlay();
           }
-        } catch (e) { startChimeFallback(); }
-        activeAlarm.chimeTimer = setInterval(() => {
-          if (!activeAlarm) return;
-          if (cameraState.active) { if (!a.paused) a.pause(); return; } // keep the video recording quiet
-          if (activeAlarm.usingChime && activeAlarm.audioCtx) playChimeOnce(activeAlarm.audioCtx);
-          else if (activeAlarm.audioStarted && a.paused) a.play().catch(() => {});
-          if (navigator.vibrate) try { navigator.vibrate([220, 140, 220]); } catch (e) {}
-        }, 3600);
+        } catch (e) {
+          if (!activeAlarm || activeAlarm.sessionId !== sid) return;
+          activeAlarm._playPending = false;
+          if (e && e.name === 'NotAllowedError') {
+            activeAlarm.audioStarted = false;
+            console.log('[alarm] sound blocked: ' + ((e && (e.message || e.name)) || 'NotAllowedError'));
+            renderOverlay();
+          } else {
+            startChimeFallback(sid);
+          }
+        }
       }
 
       function stopAlarmAudio() {
@@ -2540,6 +2694,7 @@
         if (activeAlarm.chimeTimer) { clearInterval(activeAlarm.chimeTimer); activeAlarm.chimeTimer = null; }
         if (activeAlarm.audioCtx) { try { activeAlarm.audioCtx.close(); } catch (e) {} activeAlarm.audioCtx = null; }
         activeAlarm.usingChime = false;
+        activeAlarm._playPending = false;
         activeAlarm.audioStarted = false;
       }
 
@@ -2612,6 +2767,11 @@
         alarmTracking[key].triggeredToday = true;
         alarmTracking[key].lastShownAt = Date.now();
         alarmTracking[key].snoozedUntil = null;
+        clearSnoozeTimer(key);
+        const existingLog = findDoseLog(med.id, dateStr, scheduledTime);
+        if (existingLog && existingLog.status === 'snoozed' && existingLog.snoozedUntil && existingLog.snoozedUntil <= Date.now()) {
+          existingLog.snoozedUntil = null;
+        }
 
         activeAlarm = {
           medicineId: med.id,
@@ -2621,6 +2781,7 @@
           sessionId: uuid(),
           openedAt: Date.now(),
           audioStarted: false,
+          _playPending: false,
           audioCtx: null,
           chimeTimer: null,
           wakeLock: null,
@@ -2663,8 +2824,14 @@
           }
           const tr = alarmTracking[key];
           const elapsed = now - item.scheduledMs;
+          const snoozeUntil = tr.snoozedUntil || (log && log.status === 'snoozed' && log.snoozedUntil && log.snoozedUntil > tr.lastShownAt ? log.snoozedUntil : null);
+          const snoozeActive = !!(snoozeUntil && now < snoozeUntil);
+          const effectiveMissedMs = Math.max(
+            item.scheduledMs + 60 * 60000,
+            snoozeUntil ? snoozeUntil + 15 * 60000 : 0
+          );
 
-          if (elapsed >= 60 * 60000) {
+          if (now >= effectiveMissedMs && !snoozeActive) {
             const missedLog = upsertDoseLog(item.medicine.id, item.date, item.scheduledTime, {
               parentId: item.parentId,
               status: 'missed',
@@ -2679,16 +2846,17 @@
             return;
           }
 
-          if (elapsed >= 30 * 60000 && !tr.esc30Sent) {
+          if (elapsed >= 30 * 60000 && !tr.esc30Sent && !snoozeActive) {
             tr.esc30Sent = true;
             addEscalation(`No response for 30 min (${parentDisplayName(item.parent)} · ${item.medicine.name})`, 'no_response', item.parentId);
             renderApp();
           }
 
           const matchesDevice = !state.deviceParentId || item.parentId === state.deviceParentId;
-          if (authState.view === 'app' && authState.household && getActiveRole() === 'parent' && (state.deviceSelectionMade || state.parents.length === 1) && matchesDevice && elapsed >= 0 && elapsed < 60 * 60000) {
-            if (tr.snoozedUntil) {
-              if (now >= tr.snoozedUntil) dueCandidates.push(item);
+          const withinWindow = elapsed >= 0 && now < effectiveMissedMs;
+          if (authState.view === 'app' && authState.household && getActiveRole() === 'parent' && (state.deviceSelectionMade || state.parents.length === 1) && matchesDevice && withinWindow) {
+            if (snoozeUntil) {
+              if (now >= snoozeUntil) dueCandidates.push(item);
             } else if (!tr.triggeredToday || (!activeAlarm && (now - tr.lastShownAt >= 5 * 60000))) {
               dueCandidates.push(item);
             }
@@ -2781,6 +2949,7 @@
       async function resolveDoseDirect(status, extra) {
         if (!activeAlarm) return;
         const { medicineId, parentId, date, scheduledTime } = activeAlarm;
+        clearSnoozeTimer(getDoseKey(medicineId, date, scheduledTime));
         const now = Date.now();
         const logObj = upsertDoseLog(medicineId, date, scheduledTime, {
           parentId,
@@ -2820,6 +2989,7 @@
         });
         closeAlarmOverlay();
         renderApp();
+        scheduleSnoozeWakeup(key, tr.snoozedUntil);
         checkScheduleTick();
         await upsertDoseLogToSupabase(logObj);
       }
@@ -4020,14 +4190,29 @@
         const devFilter = state.deviceParentId || 'all';
         const sched = getTodaysSchedule(devFilter);
         const now = Date.now();
-        const pending = sched.find((s) => !isDoseResolved(s.log) && s.scheduledMs >= now - 60 * 60000);
-        if (pending) return { med: pending.medicine, parent: pending.parent, time: pending.scheduledTime, isDue: pending.scheduledMs <= now, tomorrow: false };
+        const pending = sched.find((s) => {
+          if (isDoseResolved(s.log)) return false;
+          const snoozeUntil = getDoseSnoozeUntil(s, now);
+          const expiredSnoozeGrace = s.log && s.log.status === 'snoozed' && s.log.snoozedUntil && now <= s.log.snoozedUntil + 15 * 60000;
+          return !!snoozeUntil || !!expiredSnoozeGrace || s.scheduledMs >= now - 60 * 60000;
+        });
+        if (pending) {
+          const snoozeUntil = getDoseSnoozeUntil(pending, now);
+          return {
+            med: pending.medicine,
+            parent: pending.parent,
+            time: pending.scheduledTime,
+            isDue: !snoozeUntil && pending.scheduledMs <= now,
+            snoozedUntil: snoozeUntil,
+            tomorrow: false
+          };
+        }
         let earliest = null;
         state.medicines.forEach((m) => {
           if (devFilter !== 'all' && m.parentId !== devFilter) return;
           if (m.endDate && todayLocal() >= m.endDate) return;
           (m.times || []).forEach((tm) => {
-            if (!earliest || tm < earliest.time) earliest = { med: m, parent: getParentById(m.parentId), time: tm, isDue: false, tomorrow: true };
+            if (!earliest || tm < earliest.time) earliest = { med: m, parent: getParentById(m.parentId), time: tm, isDue: false, snoozedUntil: null, tomorrow: true };
           });
         });
         return earliest;
@@ -4051,11 +4236,15 @@
       }
 
       function renderParentDoseRowHtml(item, now) {
-        const status = item.log ? item.log.status : (item.scheduledMs <= now ? 'due' : 'upcoming');
+        const snoozeUntil = getDoseSnoozeUntil(item, now);
+        let status = item.log ? item.log.status : (item.scheduledMs <= now ? 'due' : 'upcoming');
+        if (snoozeUntil) status = 'snoozed';
+        else if (status === 'snoozed') status = 'due';
         let chipClass = 'chip-neutral';
         if (status === 'taken_video' || status === 'taken_photo' || status === 'taken') chipClass = 'chip-success';
         else if (status === 'taken_no_photo' || status === 'taken_no_video' || status === 'snoozed' || status === 'due') chipClass = 'chip-warning';
         else if (status === 'missed' || status === 'skipped') chipClass = 'chip-danger';
+        const chipLabel = (status === 'snoozed' && snoozeUntil) ? formatSnoozedUntilLabel(snoozeUntil) : t('status_' + status);
         return `
           <li class="parent-dose-row">
             <div class="parent-dose-left">
@@ -4065,7 +4254,7 @@
                 <div class="parent-dose-sub">${escapeHtml(item.medicine.dose)} · ${foodText(item.medicine.food)}</div>
               </div>
             </div>
-            <span class="chip parent-chip ${chipClass}">${(status === 'missed' || status === 'skipped') ? iconSvg('alert', 16) : ''}<span>${t('status_' + status)}</span></span>
+            <span class="chip parent-chip ${chipClass}">${(status === 'missed' || status === 'skipped') ? iconSvg('alert', 16) : ''}<span>${escapeHtml(chipLabel)}</span></span>
           </li>
         `;
       }
@@ -4114,8 +4303,9 @@
                   <div style="padding-top:4px;flex-shrink:0;">${pillSvg(next.med.shape, next.med.color, 48, false)}</div>
                 </div>
                 <div class="hero-med-time tnum">
-                  <span>${next.tomorrow ? t('tomorrowAt') : (next.isDue ? t('dueNow') : t('scheduledAt'))}</span>
-                  <span>${formatTime12(next.time)}</span>
+                  ${next.snoozedUntil
+                    ? `<span>${escapeHtml(formatSnoozedUntilLabel(next.snoozedUntil))}</span>`
+                    : `<span>${next.tomorrow ? t('tomorrowAt') : (next.isDue ? t('dueNow') : t('scheduledAt'))}</span><span>${formatTime12(next.time)}</span>`}
                 </div>
               ` : `<p class="hero-med-meta">${hasDeviceMeds ? t('allDoneToday') : t('noMedicinesYet')}</p>`}
             </section>
@@ -4164,27 +4354,31 @@
             </button>
           `;
         } else if (vitalsStep === 'bp') {
+          const sysVal = vitalsDraft.systolicRaw != null ? vitalsDraft.systolicRaw : String(vitalsDraft.systolic);
+          const diaVal = vitalsDraft.diastolicRaw != null ? vitalsDraft.diastolicRaw : String(vitalsDraft.diastolic);
           bodyHtml = `
             <h1 class="parent-greeting" style="margin-bottom:8px;">${t('bloodPressure')}</h1>
             <div class="stepper-group">
               <p class="stepper-label">${t('systolic')}</p>
               <div class="stepper-controls">
-                <button class="stepper-btn" data-step-field="systolic" data-step-delta="-1">${iconSvg('minus', 28)}</button>
-                <span id="val-systolic" class="stepper-value tnum">${vitalsDraft.systolic}</span>
-                <button class="stepper-btn" data-step-field="systolic" data-step-delta="1">${iconSvg('plus', 28)}</button>
+                <button type="button" class="stepper-btn" data-step-field="systolic" data-step-delta="-1" aria-label="Decrease systolic">${iconSvg('minus', 28)}</button>
+                <input id="val-systolic" class="stepper-value tnum" type="text" inputmode="numeric" pattern="[0-9]*" value="${escapeHtml(sysVal)}" data-vital-input="systolic" aria-label="${escapeHtml(t('systolic'))}" />
+                <button type="button" class="stepper-btn" data-step-field="systolic" data-step-delta="1" aria-label="Increase systolic">${iconSvg('plus', 28)}</button>
               </div>
             </div>
             <div class="stepper-group">
               <p class="stepper-label">${t('diastolic')}</p>
               <div class="stepper-controls">
-                <button class="stepper-btn" data-step-field="diastolic" data-step-delta="-1">${iconSvg('minus', 28)}</button>
-                <span id="val-diastolic" class="stepper-value tnum">${vitalsDraft.diastolic}</span>
-                <button class="stepper-btn" data-step-field="diastolic" data-step-delta="1">${iconSvg('plus', 28)}</button>
+                <button type="button" class="stepper-btn" data-step-field="diastolic" data-step-delta="-1" aria-label="Decrease diastolic">${iconSvg('minus', 28)}</button>
+                <input id="val-diastolic" class="stepper-value tnum" type="text" inputmode="numeric" pattern="[0-9]*" value="${escapeHtml(diaVal)}" data-vital-input="diastolic" aria-label="${escapeHtml(t('diastolic'))}" />
+                <button type="button" class="stepper-btn" data-step-field="diastolic" data-step-delta="1" aria-label="Increase diastolic">${iconSvg('plus', 28)}</button>
               </div>
             </div>
-            <div style="margin-top:24px;"><button class="btn-primary-lg" data-action="vitals-save">${t('saveReading')}</button></div>
+            <div id="vitals-error" role="alert" style="${vitalsDraft.error ? 'display:flex;' : 'display:none;'}margin-top:16px;background:var(--danger-soft);color:var(--danger);padding:12px 14px;border-radius:12px;font-size:15px;font-weight:700;align-items:center;gap:8px;">${vitalsDraft.error ? `${iconSvg('alert', 18)}<span>${escapeHtml(vitalsDraft.error)}</span>` : ''}</div>
+            <div style="margin-top:20px;"><button class="btn-primary-lg" data-action="vitals-save">${t('saveReading')}</button></div>
           `;
         } else if (vitalsStep === 'sugar') {
+          const sugarVal = vitalsDraft.valueRaw != null ? vitalsDraft.valueRaw : String(vitalsDraft.value);
           bodyHtml = `
             <h1 class="parent-greeting" style="margin-bottom:16px;">${t('sugar')}</h1>
             <div class="segmented parent-segmented" style="margin-bottom:16px;">
@@ -4194,12 +4388,13 @@
             <div class="stepper-group">
               <p class="stepper-label">${t('sugarValue')}</p>
               <div class="stepper-controls">
-                <button class="stepper-btn" data-step-field="value" data-step-delta="-1">${iconSvg('minus', 28)}</button>
-                <span id="val-value" class="stepper-value tnum">${vitalsDraft.value}</span>
-                <button class="stepper-btn" data-step-field="value" data-step-delta="1">${iconSvg('plus', 28)}</button>
+                <button type="button" class="stepper-btn" data-step-field="value" data-step-delta="-1" aria-label="Decrease sugar">${iconSvg('minus', 28)}</button>
+                <input id="val-value" class="stepper-value tnum" type="text" inputmode="numeric" pattern="[0-9]*" value="${escapeHtml(sugarVal)}" data-vital-input="value" aria-label="${escapeHtml(t('sugarValue'))}" />
+                <button type="button" class="stepper-btn" data-step-field="value" data-step-delta="1" aria-label="Increase sugar">${iconSvg('plus', 28)}</button>
               </div>
             </div>
-            <div style="margin-top:24px;"><button class="btn-primary-lg" data-action="vitals-save">${t('saveReading')}</button></div>
+            <div id="vitals-error" role="alert" style="${vitalsDraft.error ? 'display:flex;' : 'display:none;'}margin-top:16px;background:var(--danger-soft);color:var(--danger);padding:12px 14px;border-radius:12px;font-size:15px;font-weight:700;align-items:center;gap:8px;">${vitalsDraft.error ? `${iconSvg('alert', 18)}<span>${escapeHtml(vitalsDraft.error)}</span>` : ''}</div>
+            <div style="margin-top:20px;"><button class="btn-primary-lg" data-action="vitals-save">${t('saveReading')}</button></div>
           `;
         } else if (vitalsStep === 'result' && lastVitalsResult) {
           const level = classifyVital(lastVitalsResult);
@@ -5276,7 +5471,7 @@
           const key = getDoseKey(activeAlarm.medicineId, activeAlarm.date, activeAlarm.scheduledTime);
           const tr = alarmTracking[key] || { snoozeCount: 0 };
           const canSnooze = tr.snoozeCount < 2;
-          const needTapHint = !isFullscreenActive() || !activeAlarm.audioStarted;
+          const needTapHint = !activeAlarm.audioStarted;
           const parentTitle = getParentLanguage() === 'hi' ? `${parentDisplayName(par)} की दवा` : `${parentDisplayName(par)}'s medicine`;
 
           root.innerHTML = `
@@ -5286,7 +5481,7 @@
                   <span class="alarm-clock tnum">${formatTimestamp12(Date.now())}</span>
                   <a href="tel:112" class="emergency-btn emergency-btn-dark">${iconSvg('phone', 16)}<span>${t('emergency')}</span></a>
                 </div>
-                <div class="alarm-hint">${needTapHint ? t('tapToBegin') : ''}</div>
+                <div class="alarm-hint${needTapHint ? '' : ' hidden'}">${needTapHint ? t('tapToBegin') : ''}</div>
               </div>
 
               <div class="alarm-center">
@@ -5328,14 +5523,18 @@
         if (!modalState) { root.innerHTML = ''; return; }
 
         if (modalState.type === 'call') {
+          const callContacts = getFamilyCallContacts();
           root.innerHTML = `
             <div class="sheet-backdrop" data-action="close-modal">
               <div class="sheet-panel">
                 <div class="sheet-header"><h2 class="sheet-title">${t('callWho')}</h2><button data-action="close-modal">${iconSvg('x', 22)}</button></div>
                 <div style="display:flex;flex-direction:column;gap:12px;">
-                  ${state.contacts.length
-                    ? state.contacts.map((c) => `<a href="tel:${escapeHtml(c.phone.replace(/\s+/g, ''))}" class="btn-secondary-lg" style="justify-content:space-between;padding:0 24px;"><span>${escapeHtml(c.name)} (${escapeHtml(c.relation)})</span>${iconSvg('phone', 20)}</a>`).join('')
-                    : `<p style="font-size:16px;color:var(--ink-secondary);margin:8px 0;">No family contacts added yet.</p>`}
+                  ${callContacts.length
+                    ? callContacts.map((c) => {
+                        const telNum = c.phone.replace(/[^\d+]/g, '') || c.phone.replace(/\s+/g, '');
+                        return `<a href="tel:${escapeHtml(telNum)}" class="btn-secondary-lg" style="min-height:64px;height:auto;padding:14px 20px;justify-content:space-between;gap:12px;"><span style="text-align:left;">${escapeHtml(c.name)}${c.relation ? ` <span style="font-weight:500;color:var(--ink-secondary);">(${escapeHtml(c.relation)})</span>` : ''}</span><span style="display:inline-flex;align-items:center;gap:8px;color:var(--accent-strong);font-weight:700;flex-shrink:0;">${iconSvg('phone', 20)}<span>${t('callAction')}</span></span></a>`;
+                      }).join('')
+                    : `<p style="font-size:17px;font-weight:500;color:var(--ink-secondary);margin:8px 0;">${t('noFamilyContacts')}</p>`}
                 </div>
               </div>
             </div>
@@ -5816,27 +6015,82 @@
       });
 
       // Stepper long-press + Hidden parent greeting long-press + Heartbeat
-      let stepHoldTimeout = null; let stepHoldInterval = null; let greetHoldTimer = null;
-      function applyStepperDelta(field, delta) {
-        const limits = { systolic: [70, 240], diastolic: [40, 150], value: [40, 450] };
-        const [min, max] = limits[field] || [0, 500];
-        vitalsDraft[field] = Math.min(max, Math.max(min, vitalsDraft[field] + delta));
+      let stepHoldTimeout = null; let stepHoldInterval = null; let greetHoldTimer = null; let lastStepPressAt = 0;
+      function setVitalsErrorUi(msg) {
+        vitalsDraft.error = msg || '';
+        const errEl = document.getElementById('vitals-error');
+        if (!errEl) return;
+        if (vitalsDraft.error) {
+          errEl.style.display = 'flex';
+          errEl.innerHTML = `${iconSvg('alert', 18)}<span>${escapeHtml(vitalsDraft.error)}</span>`;
+        } else {
+          errEl.style.display = 'none';
+          errEl.innerHTML = '';
+        }
+      }
+      function parseVitalFieldValue(field) {
         const el = document.getElementById('val-' + field);
-        if (el) el.textContent = vitalsDraft[field];
+        const raw = el ? String(el.value || '').trim() : String(vitalsDraft[field + 'Raw'] != null ? vitalsDraft[field + 'Raw'] : vitalsDraft[field]).trim();
+        const [min, max] = VITAL_LIMITS[field] || [0, 999];
+        if (!/^\d+$/.test(raw)) return { ok: false, raw, value: NaN, msg: t('err_' + field) };
+        const n = parseInt(raw, 10);
+        if (isNaN(n) || n < min || n > max) return { ok: false, raw, value: n, msg: t('err_' + field) };
+        return { ok: true, raw, value: n, msg: '' };
+      }
+      function validateVitalsStep(showEmptyAsError) {
+        const fields = vitalsStep === 'bp' ? ['systolic', 'diastolic'] : (vitalsStep === 'sugar' ? ['value'] : []);
+        for (const f of fields) {
+          const res = parseVitalFieldValue(f);
+          vitalsDraft[f + 'Raw'] = res.raw;
+          if (!res.ok) {
+            if (!showEmptyAsError && (res.raw === '' || (!isNaN(res.value) && res.value < VITAL_LIMITS[f][0]))) {
+              continue;
+            }
+            setVitalsErrorUi(res.msg);
+            return false;
+          }
+          vitalsDraft[f] = res.value;
+        }
+        setVitalsErrorUi('');
+        return true;
+      }
+      function applyStepperDelta(field, delta) {
+        const [min, max] = VITAL_LIMITS[field] || [0, 999];
+        const curRaw = vitalsDraft[field + 'Raw'];
+        const parsed = /^\d+$/.test(String(curRaw || '').trim()) ? parseInt(curRaw, 10) : vitalsDraft[field];
+        const base = Math.min(max, Math.max(min, isNaN(parsed) ? vitalsDraft[field] : parsed));
+        const next = Math.min(max, Math.max(min, base + delta));
+        vitalsDraft[field] = next;
+        vitalsDraft[field + 'Raw'] = String(next);
+        const el = document.getElementById('val-' + field);
+        if (el) el.value = String(next);
+        validateVitalsStep(false);
       }
       function clearHoldTimers() {
         clearTimeout(stepHoldTimeout); clearInterval(stepHoldInterval); clearTimeout(greetHoldTimer);
         stepHoldTimeout = null; stepHoldInterval = null; greetHoldTimer = null;
       }
+      function beginStepHold(stepBtn) {
+        clearHoldTimers();
+        const field = stepBtn.getAttribute('data-step-field');
+        const delta = parseInt(stepBtn.getAttribute('data-step-delta'), 10);
+        applyStepperDelta(field, delta);
+        let ticks = 0;
+        stepHoldTimeout = setTimeout(() => {
+          stepHoldInterval = setInterval(() => {
+            ticks++;
+            applyStepperDelta(field, ticks > 4 ? delta * 5 : delta);
+          }, 75);
+        }, 280);
+      }
 
       document.addEventListener('pointerdown', (e) => {
-        unlockAlarmAudio();
         recordParentHeartbeat(false);
-        if (activeAlarm && !cameraState.active && e.target.closest('#alarm-overlay')) {
+        if (activeAlarm && !cameraState.active && e.target.closest && e.target.closest('#alarm-overlay')) {
           if (!isFullscreenActive()) requestAlarmFullscreen();
           if (!activeAlarm.audioStarted) startAlarmAudio();
-          const hint = document.querySelector('.alarm-hint');
-          if (hint && isFullscreenActive() && activeAlarm.audioStarted) hint.textContent = '';
+        } else {
+          unlockAlarmAudio();
         }
         if (e.target.closest('#parent-greeting-hold') && authState.view === 'app' && getActiveRole() === 'parent') {
           greetHoldTimer = setTimeout(() => {
@@ -5846,15 +6100,35 @@
         }
         const stepBtn = e.target.closest('[data-step-field]');
         if (stepBtn) {
-          const field = stepBtn.getAttribute('data-step-field');
-          const delta = parseInt(stepBtn.getAttribute('data-step-delta'), 10);
-          applyStepperDelta(field, delta);
-          stepHoldTimeout = setTimeout(() => {
-            stepHoldInterval = setInterval(() => applyStepperDelta(field, delta * 5), 90);
-          }, 360);
+          lastStepPressAt = Date.now();
+          beginStepHold(stepBtn);
         }
       });
-      ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => document.addEventListener(ev, clearHoldTimers));
+      document.addEventListener('mousedown', (e) => {
+        const stepBtn = e.target.closest && e.target.closest('[data-step-field]');
+        if (!stepBtn) return;
+        if (Date.now() - lastStepPressAt < 80) return;
+        beginStepHold(stepBtn);
+      });
+      document.addEventListener('contextmenu', (e) => {
+        if (e.target.closest && e.target.closest('[data-step-field]')) e.preventDefault();
+      });
+      ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'touchcancel'].forEach((ev) => document.addEventListener(ev, clearHoldTimers));
+      window.addEventListener('blur', clearHoldTimers);
+      document.addEventListener('input', (e) => {
+        const inp = e.target;
+        if (!inp || !inp.getAttribute || !inp.hasAttribute('data-vital-input')) return;
+        const field = inp.getAttribute('data-vital-input');
+        const cleaned = String(inp.value || '').replace(/\D+/g, '').slice(0, 4);
+        if (inp.value !== cleaned) inp.value = cleaned;
+        vitalsDraft[field + 'Raw'] = cleaned;
+        validateVitalsStep(false);
+      });
+      document.addEventListener('focusout', (e) => {
+        if (e.target && e.target.hasAttribute && e.target.hasAttribute('data-vital-input')) {
+          validateVitalsStep(true);
+        }
+      });
 
       function syncMedDraftInputs() {
         if (!modalState || modalState.type !== 'med') return;
@@ -6244,6 +6518,10 @@
       });
 
       document.addEventListener('click', async (e) => {
+        if (activeAlarm && !cameraState.active && e.target.closest && e.target.closest('#alarm-overlay')) {
+          if (!isFullscreenActive()) requestAlarmFullscreen();
+          if (!activeAlarm.audioStarted) startAlarmAudio();
+        }
         const target = e.target.closest('[data-action]');
         if (!target) return;
         const action = target.getAttribute('data-action');
@@ -6645,6 +6923,10 @@
 
           case 'vitals-pick':
             vitalsDraft.type = target.getAttribute('data-type');
+            vitalsDraft.systolicRaw = String(vitalsDraft.systolic);
+            vitalsDraft.diastolicRaw = String(vitalsDraft.diastolic);
+            vitalsDraft.valueRaw = String(vitalsDraft.value);
+            vitalsDraft.error = '';
             vitalsStep = vitalsDraft.type;
             renderApp();
             break;
@@ -6655,6 +6937,7 @@
             break;
 
           case 'vitals-save': {
+            if (!validateVitalsStep(true)) return;
             const hid = authState.household && authState.household.id;
             const pid = vitalsDraft.parentId || state.deviceParentId || (state.parents[0] && state.parents[0].id);
             if (!pid) { showToast('No parent profile found.'); return; }
@@ -6868,6 +7151,10 @@
               notes: d.notes || ''
             };
             const existsIdx = state.medicines.findIndex((m) => m.id === d.id);
+            if (existsIdx < 0) {
+              d.createdAt = d.createdAt || Date.now();
+              dbMed.created_at = new Date(d.createdAt).toISOString();
+            }
             if (sb && hid) {
               const { error } = existsIdx >= 0
                 ? await sb.from('medicines').update(dbMed).eq('id', d.id)
@@ -6925,6 +7212,7 @@
             const selected = modalState.items.filter((x) => x.checked && x.name.trim());
             if (!selected.length) { showToast('Select at least one medicine to save.'); return; }
             const today = todayLocal();
+            const createdMs = Date.now();
             const newMeds = selected.map((item, idx) => {
               const dur = parseInt(item.durationDays, 10);
               const endDate = (!isNaN(dur) && dur > 0) ? addDaysLocal(today, dur - 1) : null;
@@ -6942,6 +7230,7 @@
                 stock: Math.max(0, parseInt(item.stock || '30', 10)),
                 source: 'prescription_scan',
                 endDate,
+                createdAt: createdMs,
                 notes: item.isSos ? 'As needed (SOS)' : ''
               };
             });
@@ -6961,6 +7250,7 @@
                 stock: m.stock,
                 source: m.source,
                 end_date: m.endDate,
+                created_at: new Date(m.createdAt).toISOString(),
                 notes: m.notes
               }));
               const { error } = await sb.from('medicines').insert(dbRows);
